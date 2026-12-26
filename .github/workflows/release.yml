@@ -1,0 +1,194 @@
+name: Release (All Platforms)
+
+# 打版本 Tag（例如 git tag v0.2.0 && git push origin v0.2.0）或手动触发时，
+# 统一构建全部 7 个平台并发布至 GitHub Release。
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (e.g. v0.2.0)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  desktop:
+    name: Desktop - ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: desktop
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux x86_64
+            os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            artifact: conch-rune-linux-x86_64
+            bin: conch-rune
+            run_tests: true
+            archive: tar.gz
+          - name: Linux arm64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            artifact: conch-rune-linux-aarch64
+            bin: conch-rune
+            run_tests: true
+            archive: tar.gz
+          - name: macOS arm64
+            os: macos-15
+            target: aarch64-apple-darwin
+            artifact: conch-rune-macos-aarch64
+            bin: conch-rune
+            run_tests: true
+            archive: tar.gz
+          - name: macOS x86_64
+            os: macos-15
+            target: x86_64-apple-darwin
+            artifact: conch-rune-macos-x86_64
+            bin: conch-rune
+            run_tests: false
+            archive: tar.gz
+          - name: Windows x86_64
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact: conch-rune-windows-x86_64
+            bin: conch-rune.exe
+            run_tests: true
+            archive: zip
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+          key: ${{ matrix.artifact }}
+
+      - name: Run unit tests
+        if: matrix.run_tests
+        run: cargo test --locked --target ${{ matrix.target }}
+
+      - name: Build release binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Package tar.gz
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          mkdir -p dist
+          cp target/${{ matrix.target }}/release/${{ matrix.bin }} dist/
+          tar -C dist -czf ${{ matrix.artifact }}.tar.gz ${{ matrix.bin }}
+
+      - name: Package zip
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.bin }}" "dist/"
+          Compress-Archive -Path "dist/${{ matrix.bin }}" -DestinationPath "${{ matrix.artifact }}.zip" -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.artifact }}
+          path: desktop/${{ matrix.artifact }}.${{ matrix.archive }}
+
+  apple:
+    name: Apple - iOS IPA & macOS App
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: ver
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          VER="${TAG#v}"
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+
+      - name: Build iOS (unsigned Release)
+        run: |
+          set -o pipefail
+          xcodebuild -project Conch.xcodeproj -scheme Conch -configuration Release \
+            MARKETING_VERSION=${{ steps.ver.outputs.version }} CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            CONCH_COMMIT=${GITHUB_SHA::7} \
+            -derivedDataPath build/dd-ios \
+            -destination 'generic/platform=iOS' \
+            -skipPackageUpdates -skipPackagePluginValidation -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee "$RUNNER_TEMP/conch-ios-build.log" | tail -40
+
+      - name: Package iOS IPA
+        run: |
+          set -euo pipefail
+          APP=build/dd-ios/Build/Products/Release-iphoneos/Conch.app
+          test -d "$APP"
+          test -d "$APP/PlugIns/ConchWidgets.appex"
+          rm -rf out-apple && mkdir -p out-apple/Payload
+          cp -R "$APP" out-apple/Payload/
+          (cd out-apple && zip -qry Conch-unsigned.ipa Payload && rm -rf Payload)
+          (cd build/dd-ios/Build/Products/Release-iphoneos && zip -qry "$GITHUB_WORKSPACE/out-apple/Conch-iOS-dSYM.zip" Conch.app.dSYM) || true
+
+      - name: Build macOS (unsigned Release, arm64)
+        run: |
+          set -o pipefail
+          xcodebuild -project Conch.xcodeproj -scheme Conch -configuration Release \
+            MARKETING_VERSION=${{ steps.ver.outputs.version }} CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            CONCH_COMMIT=${GITHUB_SHA::7} \
+            -derivedDataPath build/dd-macos \
+            -destination 'generic/platform=macOS' \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            -skipPackageUpdates -skipPackagePluginValidation -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee "$RUNNER_TEMP/conch-macos-build.log" | tail -40
+
+      - name: Package macOS App
+        run: |
+          set -euo pipefail
+          APP=build/dd-macos/Build/Products/Release/Conch.app
+          test -d "$APP"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" out-apple/Conch-macOS-arm64.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-apple
+          path: out-apple/*
+
+  publish:
+    name: Publish GitHub Release
+    needs: [desktop, apple]
+    if: always() && (needs.desktop.result == 'success' || needs.apple.result == 'success')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS & publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.tag || github.ref_name }}"
+          cd artifacts
+          sha256sum * > SHA256SUMS.txt
+          ls -lh
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" * --clobber
+          else
+            gh release create "$TAG" * --title "Conch $TAG" --generate-notes
+          fi

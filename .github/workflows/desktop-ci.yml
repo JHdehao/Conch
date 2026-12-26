@@ -1,4 +1,4 @@
-name: Build Desktop (Linux / macOS / Windows)
+name: Desktop Check (Linux)
 
 on:
   workflow_dispatch:
@@ -13,92 +13,20 @@ on:
       - '.github/workflows/desktop-ci.yml'
 
 jobs:
-  build:
-    name: ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
+  test:
+    name: Rust unit tests (Linux x86_64)
+    runs-on: ubuntu-latest
     defaults:
       run:
         working-directory: desktop
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: Linux x86_64
-            os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            artifact: conch-rune-linux-x86_64
-            bin: conch-rune
-            run_tests: true
-            archive: tar.gz
-          - name: Linux arm64
-            os: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-            artifact: conch-rune-linux-aarch64
-            bin: conch-rune
-            run_tests: true
-            archive: tar.gz
-          - name: macOS Apple Silicon (arm64)
-            os: macos-15
-            target: aarch64-apple-darwin
-            artifact: conch-rune-macos-aarch64
-            bin: conch-rune
-            run_tests: true
-            archive: tar.gz
-          - name: macOS Intel (x86_64)
-            os: macos-15
-            target: x86_64-apple-darwin
-            artifact: conch-rune-macos-x86_64
-            bin: conch-rune
-            run_tests: false
-            archive: tar.gz
-          - name: Windows x86_64
-            os: windows-latest
-            target: x86_64-pc-windows-msvc
-            artifact: conch-rune-windows-x86_64
-            bin: conch-rune.exe
-            run_tests: true
-            archive: zip
-
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop
-          key: ${{ matrix.artifact }}
 
       - name: Run unit tests
-        if: matrix.run_tests
-        run: cargo test --locked --target ${{ matrix.target }}
-
-      - name: Build release binary
-        run: cargo build --release --locked --target ${{ matrix.target }}
-
-      - name: Package tar.gz
-        if: matrix.archive == 'tar.gz'
-        shell: bash
-        run: |
-          mkdir -p dist
-          cp target/${{ matrix.target }}/release/${{ matrix.bin }} dist/
-          tar -C dist -czf ${{ matrix.artifact }}.tar.gz ${{ matrix.bin }}
-          ls -lh ${{ matrix.artifact }}.tar.gz
-
-      - name: Package zip
-        if: matrix.archive == 'zip'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.bin }}" "dist/"
-          Compress-Archive -Path "dist/${{ matrix.bin }}" -DestinationPath "${{ matrix.artifact }}.zip" -Force
-          Get-Item "${{ matrix.artifact }}.zip" | Format-Table Name, Length
-
-      - uses: actions/upload-artifact@v4
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-        with:
-          name: ${{ matrix.artifact }}
-          path: desktop/${{ matrix.artifact }}.${{ matrix.archive }}
-          retention-days: 30
+        run: cargo test --locked

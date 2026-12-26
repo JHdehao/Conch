@@ -66,9 +66,9 @@ Conch is a cross-device coding-agent workspace and SSH/Mosh client:
 
 ### iOS
 
-Conch is not on the App Store. Every push to `main` is built by GitHub Actions as an **unsigned IPA**; sign and install it with [SideStore](https://sidestore.io), [AltStore](https://altstore.io), or any sideloading tool with your own Apple ID.
+Conch is not on the App Store. Tagged releases (`v*`) automatically build all platforms and publish an **unsigned IPA** (`Conch-unsigned.ipa`) and macOS app (`Conch-macOS-arm64.zip`) to [Releases](../../releases); sign and install the IPA with [SideStore](https://sidestore.io), [AltStore](https://altstore.io), or any sideloading tool with your own Apple ID.
 
-1. Download `Conch-unsigned.ipa` from the latest [Actions run](../../actions) or [Releases](../../releases).
+1. Download `Conch-unsigned.ipa` from [Releases](../../releases) (or trigger `Build Apple Apps` manually in [Actions](../../actions)).
 2. Open it with SideStore / AltStore.
 
 Free Apple IDs re-sign every 7 days; Live Activities work, remote push does not.
@@ -85,7 +85,7 @@ Debug builds include a screenshot demo mode: launch with `-ConchDemo YES -ConchD
 
 ### Desktop (`desktop/`, Linux / macOS / Windows)
 
-Download prebuilt binaries from [Actions](../../actions) (`conch-rune-linux-{x86_64,aarch64}`, `conch-rune-macos-{aarch64,x86_64}`, `conch-rune-windows-x86_64`), or build from source (Rust 1.85+ / Edition 2024 and `ssh`):
+Download prebuilt binaries from [Releases](../../releases) (`conch-rune-linux-{x86_64,aarch64}`, `conch-rune-macos-{aarch64,x86_64}`, `conch-rune-windows-x86_64`), or build from source (Rust 1.85+ / Edition 2024 and `ssh`):
 
 ```sh
 cd desktop
@@ -134,7 +134,8 @@ Conch 是一个面向 AI 编程时代的跨端工作台与原生 SSH/Mosh 客户
 
 ### 安装与构建
 
-- **iOS & macOS 原生 App**：从 [Actions](../../actions) 或 [Releases](../../releases) 下载无签名 `Conch-unsigned.ipa`（SideStore / AltStore 自签）或 `Conch-macOS-arm64.zip`；或用 Xcode 26 打开 `Conch.xcodeproj` 选择自己的 Team 编译。
-- **全平台桌面端 / 无头服务（Linux / macOS / Windows）**：从 [Actions](../../actions) 直接下载对应平台预编译包，或进入 [`desktop/`](desktop/README.md) 执行 `cargo build --release` 编译单文件二进制，详细用法与 `systemd --user` 配置见 [`desktop/README.md`](desktop/README.md)。
+- **iOS & macOS 原生 App**：从 [Releases](../../releases) 下载无签名 `Conch-unsigned.ipa`（SideStore / AltStore 自签）或 `Conch-macOS-arm64.zip`；或用 Xcode 26 打开 `Conch.xcodeproj` 选择自己的 Team 编译。
+- **全平台桌面端 / 无头服务（Linux / macOS / Windows）**：从 [Releases](../../releases) 直接下载对应平台预编译包，或进入 [`desktop/`](desktop/README.md) 执行 `cargo build --release` 编译单文件二进制，详细用法与 `systemd --user` 配置见 [`desktop/README.md`](desktop/README.md)。
+- **发版说明**：日常 `push main` 仅运行轻量单测；打版本标签（如 `git tag v0.2.0 && git push origin v0.2.0`）自动构建全部 7 个平台并发布到 GitHub Release。
 
 许可证：[GPL-3.0](LICENSE)。

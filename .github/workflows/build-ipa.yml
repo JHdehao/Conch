@@ -1,21 +1,22 @@
-name: Build Apple Apps (iOS + macOS)
+name: Build Apple Apps (Manual)
 
+# 日常 push 不自动排队 macOS runner；发版打 v* Tag 时由 release.yml 自动构建全平台。
+# 这里供需要单独构建 iOS IPA 或 macOS App 时手动点击 Run workflow 触发。
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - 'Conch/**'
-      - 'ConchWidgets/**'
-      - 'Shared/**'
-      - 'Conch.xcodeproj/**'
-      - 'Conch-Info.plist'
-      - 'Frameworks/**'
-      - '.github/workflows/build-ipa.yml'
+    inputs:
+      platform:
+        description: Target platform to build
+        type: choice
+        default: both
+        options:
+          - both
+          - ios
+          - macos
 
 jobs:
   build:
-    name: Build iOS IPA & macOS App
+    name: Build Apple (${{ inputs.platform || 'both' }})
     runs-on: macos-26
     timeout-minutes: 60
     steps:
@@ -27,6 +28,7 @@ jobs:
           xcodebuild -version
 
       - name: Build iOS (unsigned Release)
+        if: inputs.platform != 'macos'
         run: |
           set -o pipefail
           xcodebuild -project Conch.xcodeproj -scheme Conch -configuration Release \
@@ -39,11 +41,12 @@ jobs:
             build 2>&1 | tee "$RUNNER_TEMP/conch-ios-build.log" | tail -40
 
       - name: Show iOS compile errors
-        if: failure()
+        if: failure() && inputs.platform != 'macos'
         run: |
           grep -E ": error:|BUILD FAILED" "$RUNNER_TEMP/conch-ios-build.log" | sed -E 's#^.*/Conch/Conch/##' | sort -u | head -40
 
       - name: Package iOS IPA
+        if: inputs.platform != 'macos'
         run: |
           set -euo pipefail
           APP=build/dd-ios/Build/Products/Release-iphoneos/Conch.app
@@ -57,18 +60,21 @@ jobs:
           (cd ../build/dd-ios/Build/Products/Release-iphoneos && zip -qry ../../../../../out-ios/Conch-dSYM.zip Conch.app.dSYM) || echo "No dSYM, skipping"
 
       - uses: actions/upload-artifact@v4
+        if: inputs.platform != 'macos'
         with:
           name: Conch-unsigned-ipa
           path: out-ios/Conch-unsigned.ipa
           retention-days: 30
 
       - uses: actions/upload-artifact@v4
+        if: inputs.platform != 'macos'
         with:
           name: Conch-dSYM
           path: out-ios/Conch-dSYM.zip
           retention-days: 90
 
       - name: Build macOS (unsigned Release, arm64)
+        if: inputs.platform != 'ios'
         run: |
           set -o pipefail
           xcodebuild -project Conch.xcodeproj -scheme Conch -configuration Release \
@@ -82,11 +88,12 @@ jobs:
             build 2>&1 | tee "$RUNNER_TEMP/conch-macos-build.log" | tail -40
 
       - name: Show macOS compile errors
-        if: failure()
+        if: failure() && inputs.platform != 'ios'
         run: |
           grep -E ": error:|BUILD FAILED" "$RUNNER_TEMP/conch-macos-build.log" | sed -E 's#^.*/Conch/Conch/##' | sort -u | head -40
 
       - name: Package macOS App
+        if: inputs.platform != 'ios'
         run: |
           set -euo pipefail
           APP=build/dd-macos/Build/Products/Release/Conch.app
@@ -97,6 +104,7 @@ jobs:
           shasum -a 256 out-macos/Conch-macOS-arm64.zip | cut -c1-16
 
       - uses: actions/upload-artifact@v4
+        if: inputs.platform != 'ios'
         with:
           name: Conch-macOS-arm64
           path: out-macos/Conch-macOS-arm64.zip
