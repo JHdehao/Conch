@@ -7,7 +7,7 @@ enum AgentScripts {
     /// npm, nvm, Homebrew or the Claude installer usually add themselves to PATH.
     /// These go after the user's own PATH so their choice of binary still wins.
     static let pathPrelude = """
-    export PATH="$PATH:$HOME/.local/bin:$HOME/.claude/local:/opt/homebrew/bin:/usr/local/bin:$HOME/.npm-global/bin:$HOME/.bun/bin:$HOME/.volta/bin:$HOME/.cargo/bin"
+    export PATH="$PATH:$HOME/.local/bin:$HOME/.claude/local:/opt/homebrew/bin:/usr/local/bin:$HOME/.npm-global/bin:$HOME/.bun/bin:$HOME/.volta/bin:$HOME/.cargo/bin:$HOME/.local/share/mise/shims"
     if ! command -v node >/dev/null 2>&1 && [ -s "$HOME/.nvm/nvm.sh" ]; then . "$HOME/.nvm/nvm.sh" >/dev/null 2>&1; fi
     """
 
@@ -22,6 +22,17 @@ enum AgentScripts {
         return "/bin/sh -c 'exec \"${SHELL:-/bin/sh}\" -lc \"printf %s \(encoded) | base64 -d | /bin/sh\"'"
     }
 
+    /// A string as the inside of a JSON string literal (quotes and backslashes escaped).
+    static func jsonBody(_ value: String) -> String {
+        if let data = try? JSONSerialization.data(withJSONObject: value, options: .fragmentsAllowed),
+           let quoted = String(data: data, encoding: .utf8), quoted.hasPrefix("\""), quoted.hasSuffix("\"") {
+            return String(quoted.dropFirst().dropLast())
+        }
+        return value.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\n", with: "\\n")
+    }
+
     /// A path for the shell: a leading `~` expands to $HOME, the rest is quoted.
     static func path(_ value: String) -> String {
         if value == "~" || value.isEmpty { return "\"$HOME\"" }
@@ -31,7 +42,13 @@ enum AgentScripts {
 
     static let probe = """
     echo "@@HOME $HOME"
-    for c in claude codex; do
+    if command -v ip >/dev/null 2>&1; then
+      lan=$(ip -4 -o addr show scope global 2>/dev/null | awk '$2 !~ /^(lo|docker|br-|virbr|veth|tailscale|utun|tun|wg|Mihomo|mihomo|cni|flannel|podman)/ { split($4,a,"/"); ip=a[1]; if (ip ~ /^(192\\.168\\.|10\\.|172\\.(1[6-9]|2[0-9]|3[0-1])\\.)/) print ip }' | tr '\\n' ' ')
+    elif command -v ifconfig >/dev/null 2>&1; then
+      lan=$(ifconfig 2>/dev/null | awk '/^[a-zA-Z0-9]/ { iface=$1 } $1=="inet" && iface !~ /^(lo|utun|bridge|awdl|llw|anpi|docker|vmnet)/ { if ($2 ~ /^(192\\.168\\.|10\\.|172\\.(1[6-9]|2[0-9]|3[0-1])\\.)/) print $2 }' | tr '\\n' ' ')
+    fi
+    [ -n "${lan:-}" ] && echo "@@LAN $lan"
+    for c in claude codex agy pi dsh freehand; do
       if command -v "$c" >/dev/null 2>&1; then
         echo "@@AGENT $c ok $("$c" --version 2>&1 | head -n 1)"
       else
@@ -40,69 +57,81 @@ enum AgentScripts {
     done
     """
 
+    /// Freehand's model catalog, default model/effort, and context window.
+    /// Reads config.json first, probes a local api_base (/models) with a short timeout
+    /// so locally served models appear at the top, then appends models.json cache.
+    static let freehandModels = """
+    if command -v python3 >/dev/null 2>&1; then
+      python3 - <<'FH_MODELS'
+    import json, os, urllib.request
+    home = os.path.expanduser("~/.freehand")
+    cfg = {}
+    try:
+        cfg = json.load(open(os.path.join(home, "config.json")))
+    except Exception:
+        pass
+    default_model = (cfg.get("model") or "").strip()
+    default_effort = (cfg.get("reasoning_effort") or "").strip()
+    if default_model or default_effort:
+        print("@@DEFAULT\\t%s\\t%s" % (default_model, default_effort))
+    ctx = cfg.get("context_window")
+    if isinstance(ctx, int) and ctx > 0:
+        print("@@CTX\\t%d" % ctx)
+    seen = set()
+    def emit(mid, title, detail=""):
+        mid = (mid or "").strip()
+        if not mid or mid in seen:
+            return
+        seen.add(mid)
+        print("@@MODEL\\t%s\\t%s\\t%s" % (mid, (title or mid).strip(), detail))
+    api_base = (cfg.get("api_base") or "").strip().rstrip("/")
+    if api_base and ("127.0.0.1" in api_base or "localhost" in api_base):
+        try:
+            req = urllib.request.Request(api_base + "/models")
+            with urllib.request.urlopen(req, timeout=2) as resp:
+                data = json.loads(resp.read().decode("utf-8", "ignore"))
+                for item in (data.get("data") or []):
+                    mid = item.get("id") if isinstance(item, dict) else None
+                    if mid:
+                        emit(mid, mid, "本地")
+        except Exception:
+            pass
+    if default_model:
+        emit(default_model, default_model, "当前配置")
+    try:
+        data = json.load(open(os.path.join(home, "models.json")))
+        for key, value in (data.get("models") or {}).items():
+            title = (value or {}).get("display_name") or key
+            emit(key, title, "")
+    except Exception:
+        pass
+    FH_MODELS
+    else
+      freehand models 2>/dev/null | while read -r m; do
+        [ -n "$m" ] && printf '@@MODEL\t%s\t%s\t\n' "$m" "$m"
+      done
+    fi
+    """
+
     private static let mtime = #"m=$(date -r "$f" +%s 2>/dev/null || stat -c %Y "$f" 2>/dev/null)"#
+
+    /// Prefers Antigravity 2.0 desktop GUI's data dir (`~/.gemini/antigravity`) when present
+    /// so conversations, skills, MCP and models stay in sync with the desktop app; falls back
+    /// to `antigravity-cli` on headless servers.
+    static let agyDataDirInit = #"AGY_DIR=antigravity-cli; [ -d "$HOME/.gemini/antigravity" ] && AGY_DIR=antigravity"#
 
     /// Cheap: just the newest session files and their modification times ("mtime\tpath").
     static func listSessionFiles(_ kind: AgentKind, limit: Int = 60) -> String {
-        let glob = switch kind {
-        case .claude: #""$HOME"/.claude/projects/*/*.jsonl"#
-        case .codex: #""$HOME"/.codex/sessions/*/*/*/rollout-*.jsonl"#
-        }
-        return """
-        ls -t \(glob) 2>/dev/null | head -n \(limit) | while IFS= read -r f; do
-          \(mtime)
-          printf '%s\\t%s\\n' "$m" "$f"
-        done
-        """
+        kind.driver.sessionListScript(limit: limit)
     }
 
     /// Titles and projects for just the given files (the ones not already cached).
     static func sessionDetails(_ kind: AgentKind, paths: [String]) -> String {
-        let fields = switch kind {
-        case .claude: """
-              printf 'C\\t%s\\n' "$(grep -m 1 -o '"cwd":"[^"]*"' "$f")"
-              printf 'T\\t%s\\n' "$(grep -o '"customTitle":"[^"]*"' "$f" | tail -n 1)"
-              printf 'L\\t%s\\n' "$(grep -o '"lastPrompt":"[^"]\\{0,200\\}' "$f" | tail -n 1)"
-              printf 'U\\t%s\\n' "$(grep -m 1 '"type":"user"' "$f" | grep -o -e '"content":"[^"]\\{0,200\\}' -e '"text":"[^"]\\{0,200\\}' | head -n 1)"
-            """
-        case .codex: """
-              printf 'C\\t%s\\n' "$(head -n 1 "$f" | grep -o '"cwd":"[^"]*"' | head -n 1)"
-              # First real user message: not the injected <environment_context>, the AGENTS.md
-              # instructions Codex adds to every session, or another client's instructions.
-              u=$(grep -o '"role":"user","content":\\[{"type":"input_text","text":"[^<"][^"]\\{0,200\\}' "$f" | grep -v -e '"text":"# AGENTS.md instructions' -e 'INSTRUCTIONS>' -e 'You have a way to give a user' | head -n 1 | sed 's/^.*"text":"/"text":"/')
-              # The Codex app lists attached files first; the request follows "## My request:".
-              case "$u" in *'# Files mentioned by the user'*)
-                r=$(grep -m 1 -o '## My request:\\\\n[^"]\\{0,200\\}' "$f" | head -n 1)
-                [ -n "$r" ] && u="\\"text\\":\\"${r#*:\\\\n}";;
-              esac
-              printf 'U\\t%s\\n' "$u"
-            """
-        }
-        return """
-        for f in \(paths.map(ShellQuoting.quote).joined(separator: " ")); do
-          [ -f "$f" ] || continue
-          \(mtime)
-          printf '@@S\\t%s\\t%s\\n' "$m" "$f"
-        \(fields)
-        done
-        """
+        kind.driver.sessionDetailsScript(paths: paths)
     }
 
     static func history(_ session: AgentSessionSummary) -> String {
-        let file = ShellQuoting.quote(session.path)
-        // Screenshots and other images are stored inline as base64 (often twice per
-        // tool call) and make up ~90% of a log: 24 MB → 1.5 MB without them. Any JSON
-        // string of 250+ base64 characters becomes "", which keeps every line valid
-        // JSON; nothing here shows images anyway. ({250} because BSD sed caps bounds at 255.)
-        let stripImages = #"LC_ALL=C sed -E 's|"[A-Za-z0-9+/=]{250}[A-Za-z0-9+/=]*"|""|g'"#
-        let select = switch session.kind {
-        case .claude:
-            #"LC_ALL=C grep -e '"type":"user"' -e '"type":"assistant"' \#(file) | tail -n 500 | "# + stripImages
-        case .codex:
-            #"LC_ALL=C grep -e '"type":"message"' -e '"type":"function_call' -e '"type":"custom_tool_call' \#(file) | grep -v '"role":"developer"' | tail -n 600 | "# + stripImages
-        }
-        // Gzipped when the machine has gzip (ungzip tells by the magic bytes).
-        return select + #" | if command -v gzip >/dev/null 2>&1; then gzip -c; else cat; fi"#
+        session.kind.driver.historyScript(session)
     }
 
     /// Undoes the gzip `history` may apply; anything else comes back unchanged.
@@ -149,100 +178,289 @@ enum AgentScripts {
         /// agent runs detached and writes to the log, so a dropped connection doesn't end
         /// the turn; Conch reattaches and reads on from where it was (`attach`).
         var runDir = "~/.conch/runs/" + UUID().uuidString.lowercased()
+        /// 用户确认已关闭电脑端窗口后强制接管，跳过本次跨端防分叉拦截并刷新基线。
+        var forceTakeover = false
 
         var inputPipe: String { runDir + "/in" }
+    }
+
+    /// Tells Claude it's talking to someone holding a phone, not sitting at the computer.
+    /// Terminal-only output (show_image / show_video) is invisible there; a
+    /// `[[conch-video:/path]]` line becomes a playable card in Conch instead.
+    static let phoneClientPrompt = """
+    手机端 Conch 对话（看不到电脑屏）。展示本地文件独占一行写绝对路径：
+    [[conch-image:/path]] 图 | [[conch-video:/path]] 视频 | [[conch-audio:/path]] 音频
+    [[conch-3d:/path.glb]] / [[conch-sculta:/path.sculta]] 3D（旧 conch-forma 也可）
+    [[conch-html:/path.html]] 网页（直传原文件，支持CDN与全屏交互，勿贴大HTML或阉割版）
+    极短片段（表格/SVG）可写裸HTML（勿用```）。回复简洁。
+    """
+
+    /// 第一条消息前统一包上客户端说明（Claude 走 --append-system-prompt，其余代理用这段前缀）。
+    static func clientPreamble(_ prompt: String) -> String {
+        "<conch-client>\n\(phoneClientPrompt)\n</conch-client>\n\n" + prompt
+    }
+
+    /// The line parser for each CLI's output.
+    static func parser(for kind: AgentKind) -> any AgentLineParser {
+        kind.driver.makeParser()
     }
 
     /// Starts the agent in the background, reports its pid so Stop can kill it,
     /// and streams its JSON events on stdout.
     static func run(_ run: Run) -> String {
-        var arguments: [String]
-        switch run.kind {
-        case .claude:
-            let permission = switch run.mode {
-            case .claudeAuto: "auto"
-            case .claudeAcceptEdits: "acceptEdits"
-            case .claudePlan: "plan"
-            case .claudeBypass: "bypassPermissions"
-            default: "default"
-            }
-            // stdio: questions and approvals come to Conch as control requests (AgentDecision).
-            arguments = ["claude", "-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-                         "--permission-mode", permission, "--permission-prompt-tool", "stdio"]
-            if let id = run.sessionID { arguments += ["--resume", id] }
-            if let model = run.model, !model.isEmpty { arguments += ["--model", model] }
-            if let effort = run.effort, !effort.isEmpty { arguments += ["--effort", effort] }
-            // Lets Claude read the attachments (outside the project) without asking.
-            if let folder = run.uploadFolder { arguments += ["--add-dir=" + folder] }
-            if !run.allowedTools.isEmpty { arguments += ["--allowedTools"] + run.allowedTools }
-            if run.promptSuggestions { arguments.append("--prompt-suggestions") }
-            // Messages sent later come back as replays: the sign Claude has picked them up.
-            arguments += ["--input-format", "stream-json", "--replay-user-messages"]
-        case .codex:
-            // Sandbox, approvals, model and effort go in the requests (CodexAppServerSession).
-            arguments = ["codex", "app-server"]
-        }
-        let command = arguments.map(ShellQuoting.quote).joined(separator: " ")
+        let driver = run.kind.driver
+        let command = driver.buildCommand(run)
         let dir = path(run.runDir)
-        // Runs detached (nohup, no tie to this SSH channel). `hold` keeps a writer on the
-        // pipe so the agent never sees EOF between messages; killing it (closeInput) lets
-        // the agent finish and exit. The opening write runs in the background in case the
-        // agent dies first. If Conch hasn't looked in (`seen`) and the agent has written
-        // nothing for 10 minutes, its input is closed so it doesn't wait forever, unless
-        // its last output is a question or approval still waiting for the user
-        // (AgentDecision): that wait can last until the user comes back.
         let feed = run.messageFile.map { "cat \(ShellQuoting.quote($0))" }
             ?? "printf %s \(Data((run.opening.joined(separator: "\n") + "\n").utf8).base64EncodedString()) | base64 -d"
-        // The app server logs to stderr; kept apart so it can't split a JSON line.
-        // Claude's output goes through `claudeFilter` on the way to the log when the
-        // computer's sed can flush per line (GNU -u, BSD -l); otherwise it's logged as is.
-        let start = switch run.kind {
-        case .codex:
-            #"\#(command) <"$d/in" >>"$d/out" 2>"$d/err" &"#
-        case .claude:
+        let start = driver.launchCommandLine(command: command)
+        let launch: String
+        if driver.capabilities.acceptsMidTurnInput {
+            launch = """
+            mkfifo -m 600 "$d/in" || { echo 1 > "$d/exit"; exit 1; }
+            filter=""
+            \(start)
+            pid=$!
+            sleep 86400 >"$d/in" &
+            hold=$!
+            echo $hold > "$d/hold"
+            { \(feed); } >"$d/in" &
+            feeder=$!
             """
-            sink=""
-            if sed -u -n p </dev/null >/dev/null 2>&1; then sink="sed -u"; elif sed -l -n p </dev/null >/dev/null 2>&1; then sink="sed -l"; fi
-            if [ -n "$sink" ] && mkfifo -m 600 "$d/o"; then
-              printf %s \(Data(claudeFilter.utf8).base64EncodedString()) | base64 -d > "$d/filter.sed"
-              $sink -E -f "$d/filter.sed" <"$d/o" >>"$d/out" &
-              filter=$!
-              \(command) <"$d/in" >"$d/o" 2>&1 &
-            else
-              \(command) <"$d/in" >>"$d/out" 2>&1 &
-            fi
+        } else {
+            launch = """
+            filter=""
+            hold=""
+            feeder=""
+            \(start)
+            pid=$!
             """
         }
-        let launch = """
-        mkfifo -m 600 "$d/in" || { echo 1 > "$d/exit"; exit 1; }
-        filter=""
-        \(start)
-        pid=$!
-        sleep 86400 >"$d/in" &
-        hold=$!
-        echo $hold > "$d/hold"
-        { \(feed); } >"$d/in" &
-        feeder=$!
-        """
+        let prelude = driver.supervisorPrelude()
+        let postRunHook = driver.postRunHookScript()
+        let cleanTitle = String(
+            run.prompt
+                .replacingOccurrences(of: "\r\n", with: " ")
+                .replacingOccurrences(of: "\n", with: " ")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .prefix(60)
+        )
+        let metaSession = run.sessionID ?? ""
+        let stopPreviousSameSession: String
+        if !metaSession.isEmpty {
+            let sidNeedle = ShellQuoting.quote("\"sessionId\":\"\(jsonBody(metaSession))\"")
+            let sidAltNeedle = ShellQuoting.quote("\"session_id\":\"\(jsonBody(metaSession))\"")
+            let kindNeedle = ShellQuoting.quote("\"kind\":\"\(jsonBody(run.kind.rawValue))\"")
+            // 在启动新进程之前先结束同 (kind, sessionId) 的旧 run（含首个新建会话时 meta.json 中 sessionId 为空、
+            // 仅在 out 头部出现 session_id 的情况），避免两个 --resume 进程并发读写同一个会话。
+            stopPreviousSameSession = """
+            for old in "$HOME"/.conch/runs/*/; do
+              old=${old%/}
+              [ "$old" = "$d" ] && continue
+              [ ! -f "$old/exit" ] && [ -f "$old/meta.json" ] || continue
+              grep -qF \(kindNeedle) "$old/meta.json" 2>/dev/null || continue
+              if ! grep -qF \(sidNeedle) "$old/meta.json" 2>/dev/null; then
+                head -n 16 "$old/out" 2>/dev/null | grep -q -F -e \(sidNeedle) -e \(sidAltNeedle) || continue
+              fi
+              oh=$(cat "$old/hold" 2>/dev/null)
+              [ -n "$oh" ] && kill "$oh" 2>/dev/null
+              op=$(cat "$old/pid" 2>/dev/null)
+              if [ -n "$op" ] && kill -0 "$op" 2>/dev/null; then
+                pkill -TERM -P "$op" 2>/dev/null
+                kill -TERM "$op" 2>/dev/null
+                w=0
+                while kill -0 "$op" 2>/dev/null && [ $w -lt 10 ]; do sleep 0.2; w=$((w + 1)); done
+                kill -0 "$op" 2>/dev/null && kill -KILL "$op" 2>/dev/null
+              fi
+            done
+            """
+        } else {
+            stopPreviousSameSession = ""
+        }
+        let recordAgyStep: String
+        if run.kind == .agy {
+            let sidQuoted = ShellQuoting.quote(metaSession)
+            recordAgyStep = """
+            if command -v python3 >/dev/null 2>&1; then
+              python3 - "$d/out" \(sidQuoted) "$AGY_DIR" <<'AGY_MARK' 2>/dev/null || true
+            import json, os, sys
+            out_path, sid, agy_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+            if not sid:
+                try:
+                    for line in open(out_path, errors="ignore"):
+                        if '"sessionId"' in line:
+                            obj = json.loads(line)
+                            sid = (obj.get("result") or {}).get("sessionId") or ""
+                            if sid: break
+                except Exception:
+                    pass
+            if sid:
+                tpath = os.path.expanduser(f"~/.gemini/{agy_dir}/brain/{sid}/.system_generated/logs/transcript.jsonl")
+                last_step = -1
+                if os.path.isfile(tpath):
+                    try:
+                        with open(tpath, "rb") as f:
+                            f.seek(max(0, os.path.getsize(tpath) - 65536))
+                            for raw in f.read().splitlines():
+                                if not raw: continue
+                                try:
+                                    si = json.loads(raw).get("step_index")
+                                    if isinstance(si, int) and si > last_step: last_step = si
+                                except Exception:
+                                    pass
+                    except Exception:
+                        pass
+                if last_step >= 0:
+                    mdir = os.path.expanduser("~/.conch/agy-steps")
+                    os.makedirs(mdir, mode=0o700, exist_ok=True)
+                    with open(os.path.join(mdir, sid), "w") as wf:
+                        wf.write(str(last_step))
+            AGY_MARK
+            fi
+            """
+        } else {
+            recordAgyStep = ""
+        }
+
+        let conflictCheck: String
+        if !metaSession.isEmpty, !run.forceTakeover, (run.kind == .agy || run.kind == .freehand) {
+            let sidQuoted = ShellQuoting.quote(metaSession)
+            if run.kind == .agy {
+                conflictCheck = """
+                \(agyDataDirInit)
+                if command -v python3 >/dev/null 2>&1; then
+                  python3 - \(sidQuoted) "$AGY_DIR" <<'AGY_GUARD'
+                import json, os, subprocess, sys, time
+                sid, agy_dir = sys.argv[1], sys.argv[2]
+                tpath = os.path.expanduser(f"~/.gemini/{agy_dir}/brain/{sid}/.system_generated/logs/transcript.jsonl")
+                if not os.path.isfile(tpath):
+                    sys.exit(0)
+                # 检查桌面 Antigravity language_server 是否在线
+                try:
+                    ps = subprocess.run(["pgrep", "-f", "language_server.*--app_data_dir"], capture_output=True, text=True)
+                    desktop_alive = ps.returncode == 0 and bool(ps.stdout.strip())
+                except Exception:
+                    desktop_alive = False
+                if not desktop_alive:
+                    sys.exit(0)
+                last_step = -1
+                try:
+                    with open(tpath, "rb") as f:
+                        f.seek(max(0, os.path.getsize(tpath) - 65536))
+                        for raw in f.read().splitlines():
+                            if not raw: continue
+                            try:
+                                si = json.loads(raw).get("step_index")
+                                if isinstance(si, int) and si > last_step: last_step = si
+                            except Exception:
+                                pass
+                except Exception:
+                    sys.exit(0)
+                mpath = os.path.expanduser(f"~/.conch/agy-steps/{sid}")
+                saved = None
+                if os.path.isfile(mpath):
+                    try:
+                        saved = int(open(mpath).read().strip())
+                    except Exception:
+                        saved = None
+                age = time.time() - os.path.getmtime(tpath)
+                if saved is not None and last_step > saved:
+                    print(f"@@CONFLICT 电脑端 Antigravity 已推进此会话（step {saved} → {last_step}），直接续发会分叉并重算全部上下文缓存。请先关闭电脑端该窗口，或点下方「强制接管」。")
+                    sys.exit(2)
+                if saved is None and age < 1200 and last_step >= 0:
+                    print(f"@@CONFLICT 此会话在 {int(age//60)} 分钟前由电脑端 Antigravity 更新（step {last_step}），直接续发可能与桌面窗口分叉并重算缓存。请确认已关闭电脑端窗口，或点下方「强制接管」。")
+                    sys.exit(2)
+                AGY_GUARD
+                  rc=$?
+                  [ $rc -eq 2 ] && exit 2
+                fi
+                """
+            } else {
+                conflictCheck = """
+                if command -v python3 >/dev/null 2>&1; then
+                  python3 - \(sidQuoted) <<'FH_GUARD'
+                import json, os, subprocess, sys, time, urllib.request
+                sid = sys.argv[1]
+                sdir = os.path.expanduser(f"~/.freehand/sessions/{sid}")
+                tp = os.path.join(sdir, "transcript.json")
+                if not os.path.isfile(tp):
+                    sys.exit(0)
+                # 若 Freehand 后台单进程 daemon 在线，原版 TUI / Web / Conch 已共连同一进程，直接放行
+                try:
+                    wj = os.path.expanduser("~/.freehand/web.json")
+                    if os.path.isfile(wj):
+                        st = json.load(open(wj))
+                        base = (st.get("url") or "").split("/?", 1)[0]
+                        tok = st.get("token") or ""
+                        if base and tok:
+                            req = urllib.request.Request(base + "/api/ping", headers={"Authorization": f"Bearer {tok}"})
+                            with urllib.request.urlopen(req, timeout=1.5) as resp:
+                                if resp.status == 200:
+                                    sys.exit(0)
+                except Exception:
+                    pass
+                # 查找非 Conch 且非后台 daemon (`freehand web`) 的交互式 TUI freehand 进程
+                ext_running = False
+                try:
+                    out = subprocess.check_output(["ps", "-eo", "pid,args"], text=True, stderr=subprocess.DEVNULL)
+                    for line in out.splitlines():
+                        if "freehand" not in line or "FH_GUARD" in line:
+                            continue
+                        if " -p " in line or "--print" in line or " web" in line or "--daemon" in line:
+                            continue
+                        if "/bin/freehand" in line or " freehand" in line:
+                            ext_running = True
+                            break
+                except Exception:
+                    pass
+                age = time.time() - os.path.getmtime(tp)
+                if ext_running and age < 600:
+                    print(f"@@CONFLICT 检测到电脑端终端 TUI Freehand 正在运行且该会话 {int(age)} 秒前刚有写入（建议改用 `freehand web` 与手机共享同一进程）。请先退出电脑端 TUI，或点下方「强制接管」。")
+                    sys.exit(2)
+                FH_GUARD
+                  rc=$?
+                  [ $rc -eq 2 ] && exit 2
+                fi
+                """
+            }
+        } else {
+            conflictCheck = ""
+        }
+
         let supervisor = """
         d=\(dir)
+        \(prelude)
         cd \(path(run.cwd)) || { echo 1 > "$d/exit"; exit 1; }
+        \(stopPreviousSameSession)
         \(launch)
         echo $pid > "$d/pid"
+        # What another device or a relaunched app reads to find this run (AgentScripts.listRuns).
+        printf '{"runDir":"%s","kind":"%s","cwd":"%s","title":"%s","sessionId":"%s","started":%s,"pid":%s}\n' "$d" "\(run.kind.rawValue)" "\(jsonBody(run.cwd))" "\(jsonBody(cleanTitle))" "\(jsonBody(metaSession))" "$(date +%s)" "$pid" > "$d/meta.json"
         touch "$d/seen"
-        ( while kill -0 $pid 2>/dev/null; do
-            sleep 30
-            if [ -z "$(find "$d/seen" -mmin -10 2>/dev/null)" ] && [ -z "$(find "$d/out" -mmin -10 2>/dev/null)" ] \\
-              && ! tail -n 2 "$d/out" 2>/dev/null | grep -q -e '"control_request"' -e '/requestUserInput"' -e '/requestApproval"'; then
-              kill $hold 2>/dev/null
-            fi
-          done ) &
-        idle=$!
+        idle=""
+        if [ -n "$hold" ]; then
+          ( while kill -0 $pid 2>/dev/null; do
+              sleep 30
+              if [ -z "$(find "$d/out" -mmin -3 2>/dev/null)" ] \\
+                && tail -n 2 "$d/out" 2>/dev/null | grep -q -e '"stopReason":"end_turn"' -e '"stopReason":"cancelled"' -e '"type":"result"' -e '"method":"turn/completed"'; then
+                kill $hold 2>/dev/null
+                break
+              fi
+              if [ -z "$(find "$d/seen" -mmin -10 2>/dev/null)" ] && [ -z "$(find "$d/out" -mmin -10 2>/dev/null)" ] \\
+                && ! tail -n 2 "$d/out" 2>/dev/null | grep -q -e '"control_request"' -e '/requestUserInput"' -e '/requestApproval"' -e '"session/request_permission"'; then
+                kill $hold 2>/dev/null
+                break
+              fi
+            done ) &
+          idle=$!
+        fi
         wait $pid
         code=$?
         kill $hold $feeder $idle 2>/dev/null
         # Let the filter drain the pipe; a leftover child still holding it open mustn't keep this waiting.
         if [ -n "$filter" ]; then ( sleep 3; kill $filter 2>/dev/null ) & w=$!; wait $filter 2>/dev/null; kill $w 2>/dev/null; fi
+        \(postRunHook)
+        \(recordAgyStep)
         if [ $code -ne 0 ] && [ -s "$d/err" ]; then echo >> "$d/out"; tail -n 20 "$d/err" >> "$d/out"; fi
         rm -f "$d/in" "$d/o"
         echo $code > "$d/exit.tmp" && mv "$d/exit.tmp" "$d/exit"
@@ -251,6 +469,7 @@ enum AgentScripts {
         return """
         cd \(path(run.cwd)) || { echo "@@ERROR 找不到目录 \(run.cwd.replacingOccurrences(of: "\"", with: ""))"; exit 1; }
         command -v \(run.kind.command) >/dev/null 2>&1 || { echo "@@MISSING"; exit 127; }
+        \(conflictCheck)
         # Runs nobody came back for (Conch was gone when they ended), after two days.
         mkdir -p "$HOME/.conch/runs" && chmod 700 "$HOME/.conch" "$HOME/.conch/runs"
         find "$HOME/.conch/runs" -mindepth 2 -maxdepth 2 -name out -mtime +2 2>/dev/null | while IFS= read -r o; do rm -rf "${o%/out}"; done
@@ -272,7 +491,7 @@ enum AgentScripts {
     /// order; anything that doesn't match passes untouched.
     static let claudeFilter = #"""
     /^\{"type":"(rate_limit_event|system","subtype":"(thinking_tokens|status|task_summary|post_turn_summary))"/d
-    /^\{"type":"stream_event","event":\{"type":"(content_block_stop|message_stop|message_delta)"/d
+    /^\{"type":"stream_event","event":\{"type":"(content_block_stop|message_stop)"/d
     /^\{"type":"stream_event","event":\{"type":"content_block_delta","index":[0-9]+,"delta":\{"type":"(thinking_delta|signature_delta|input_json_delta)"/d
     /^\{"type":"stream_event"/s/,"session_id":"[^"]*","parent_tool_use_id":[^,]*,"uuid":"[^"]*"\}$/}/
     /^\{"type":"system","subtype":"init"/s/,"tools":\[[^]]*\]//g
@@ -283,7 +502,7 @@ enum AgentScripts {
     /// and the run's folder is removed. Used right after launching and to reattach after
     /// the connection dropped. `seen` tells the run someone is still watching; the
     /// `@@ALIVE` heartbeat makes sure a loop whose connection died doesn't keep saying so.
-    static func attach(runDir: String, offset: Int) -> String {
+    static func attach(runDir: String, offset: Int, removeOnExit: Bool = true) -> String {
         """
         d=\(path(runDir))
         [ -f "$d/out" ] || { echo "@@NORUN"; exit 0; }
@@ -309,8 +528,44 @@ enum AgentScripts {
           sleep 0.5
         done
         [ -n "$(tail -c 1 "$d/out")" ] && echo
-        echo "@@EXIT $(cat "$d/exit")" && rm -rf "$d"
+        echo "@@EXIT $(cat "$d/exit")"\(removeOnExit ? " && rm -rf \"$d\"" : "")
         """
+    }
+
+    /// Runs still actively working on the computer: alive pid, not exited, turn not ended,
+    /// and either recently writing output or waiting for user approval/input.
+    /// One JSON object per line, which `ActiveRun.parse` turns into attach targets.
+    static func listRuns() -> String {
+        #"""
+        for d in "$HOME"/.conch/runs/*/; do
+          [ -d "$d" ] || continue
+          d=${d%/}
+          o="$d/out"
+          [ -f "$o" ] && [ ! -f "$d/exit" ] || continue
+          p=$(cat "$d/pid" 2>/dev/null)
+          [ -n "$p" ] && kill -0 "$p" 2>/dev/null || continue
+          tail2=$(tail -n 2 "$o" 2>/dev/null)
+          # 已明确完成当前回合的进程只是在等 stdin 关闭，不算正在运行。
+          if printf '%s\n' "$tail2" | grep -q -e '"stopReason":"end_turn"' -e '"stopReason":"cancelled"' -e '"type":"result"' -e '"method":"turn/completed"'; then
+            continue
+          fi
+          waiting=""
+          printf '%s\n' "$tail2" | grep -q -e '"control_request"' -e '/requestUserInput"' -e '/requestApproval"' -e '"session/request_permission"' && waiting=1
+          if [ -z "$waiting" ] && [ -z "$(find "$o" -mmin -30 2>/dev/null)" ]; then
+            continue
+          fi
+          size=$(wc -c < "$o" 2>/dev/null | tr -d ' ')
+          m=$(date -r "$o" +%s 2>/dev/null || stat -c %Y "$o" 2>/dev/null)
+          kind=$(sed -nE 's/.*"kind":"(([^"\\]|\\.)*)".*/\1/p' "$d/meta.json" 2>/dev/null)
+          cwd=$(sed -nE 's/.*"cwd":"(([^"\\]|\\.)*)".*/\1/p' "$d/meta.json" 2>/dev/null)
+          title=$(sed -nE 's/.*"title":"(([^"\\]|\\.)*)".*/\1/p' "$d/meta.json" 2>/dev/null)
+          sid=$(sed -nE 's/.*"sessionId":"(([^"\\]|\\.)*)".*/\1/p' "$d/meta.json" 2>/dev/null)
+          if [ -z "$sid" ]; then
+            sid=$(head -n 8 "$o" 2>/dev/null | sed -nE 's/.*"sessionId":"([^"]+)".*/\1/p; s/.*"session_id":"([^"]+)".*/\1/p' | head -n 1)
+          fi
+          printf '{"runDir":"%s","kind":"%s","cwd":"%s","title":"%s","sessionId":"%s","mtime":%s,"size":%s}\n' "$d" "${kind:-claude}" "$cwd" "$title" "$sid" "${m:-0}" "${size:-0}"
+        done
+        """#
     }
 
     /// Adds lines to a running agent's input pipe (see Run.inputPipe). Base64 so the
@@ -321,6 +576,21 @@ enum AgentScripts {
         f=\(path(pipe))
         kill -0 \(pid) 2>/dev/null && [ -p "$f" ] || { echo "@@GONE"; exit 0; }
         printf %s \(payload) | base64 -d >"$f" && echo "@@SENT"
+        """
+    }
+
+    /// Streams a pre-uploaded file into the running agent's input pipe and removes it,
+    /// avoiding shell ARG_MAX limits when an ACP prompt carries inline base64 images.
+    static func injectFile(_ file: String, pipe: String, pid: Int32) -> String {
+        """
+        f=\(path(pipe))
+        src=\(path(file))
+        if kill -0 \(pid) 2>/dev/null && [ -p "$f" ]; then
+          cat "$src" >"$f" && echo "@@SENT"
+        else
+          echo "@@GONE"
+        fi
+        rm -f "$src"
         """
     }
 
@@ -375,7 +645,9 @@ enum AgentScripts {
             case "@@S" where fields.count == 3:
                 flush()
                 let path = String(fields[2])
-                let file = (path as NSString).lastPathComponent.replacingOccurrences(of: ".jsonl", with: "")
+                var file = (path as NSString).lastPathComponent
+                if file.hasSuffix(".jsonl") { file = String(file.dropLast(6)) }
+                else if file.hasSuffix(".db") { file = String(file.dropLast(3)) }
                 let id = kind == .codex ? String(file.suffix(36)) : file
                 let modified = Double(fields[1]).map { Date(timeIntervalSince1970: $0) } ?? .distantPast
                 current = AgentSessionSummary(id: id, kind: kind, title: "", cwd: "", modified: modified, path: path)
@@ -395,5 +667,156 @@ enum AgentScripts {
         }
         flush()
         return sessions
+    }
+
+    /// 远端会话实时监视流：
+    /// - Freehand 且后台单进程 daemon (`~/.freehand/web.json`) 在线时：直接订阅 SSE `/api/sessions/<sid>/events`，
+    ///   以 `@@FH_EV <json>` 毫秒级逐字转发电脑端输出（思考/正文/工具/用户消息），真正零延迟；
+    /// - 其余情况（AGY / Claude / Codex / 无 daemon 的 Freehand）：350 ms 粒度监视会话文件变动推送 `@@CHANGED`。
+    static func watchSession(kind: AgentKind, sessionID: String, path: String?) -> String {
+        let sidQuoted = ShellQuoting.quote(sessionID)
+        let pathQuoted = ShellQuoting.quote(path ?? "")
+        let kindQuoted = ShellQuoting.quote(kind.rawValue)
+        let prelude = kind == .agy ? agyDataDirInit : ""
+        return """
+        \(prelude)
+        if ! command -v python3 >/dev/null 2>&1; then exit 0; fi
+        python3 -u - \(kindQuoted) \(sidQuoted) \(pathQuoted) "${AGY_DIR:-antigravity}" <<'CONCH_WATCH'
+        import http.client, json, os, select, signal, sys, time, urllib.parse
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+        kind, sid, spath, agy_dir = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+
+        def emit(line):
+            try:
+                sys.stdout.write(line + "\\n")
+                sys.stdout.flush()
+            except BrokenPipeError:
+                sys.exit(0)
+
+        def try_freehand_sse():
+            wj = os.path.expanduser("~/.freehand/web.json")
+            if not os.path.isfile(wj):
+                return False
+            try:
+                st = json.load(open(wj, encoding="utf-8"))
+                parsed = urllib.parse.urlsplit(st.get("url") or "")
+                tok = st.get("token") or ""
+                if not parsed.hostname or not parsed.port or not tok:
+                    return False
+                conn = http.client.HTTPConnection(parsed.hostname, parsed.port, timeout=None)
+                conn.request("GET", f"/api/sessions/{sid}/events", headers={
+                    "Authorization": f"Bearer {tok}",
+                    "Accept": "text/event-stream",
+                })
+                resp = conn.getresponse()
+                if resp.status != 200:
+                    conn.close()
+                    return False
+            except Exception:
+                return False
+            emit("@@ALIVE")
+            sock = resp.fp.raw._sock if hasattr(resp.fp, "raw") else resp.fp
+            last_alive = time.monotonic()
+            buf = b""
+            try:
+                while True:
+                    r, _, _ = select.select([sock], [], [], 2.0)
+                    now = time.monotonic()
+                    if r:
+                        chunk = os.read(sock.fileno(), 8192)
+                        if not chunk:
+                            break
+                        buf += chunk
+                        while b"\\n" in buf:
+                            raw, buf = buf.split(b"\\n", 1)
+                            line = raw.decode("utf-8", errors="replace").strip()
+                            if not line.startswith("data:"):
+                                continue
+                            payload = line[5:].strip()
+                            if not payload:
+                                continue
+                            try:
+                                ev = json.loads(payload)
+                            except Exception:
+                                continue
+                            et = ev.get("type") or ""
+                            if et == "hello":
+                                if (ev.get("state") or {}).get("busy"):
+                                    emit("@@EXT_BUSY")
+                                continue
+                            if et in ("user", "model_call", "text", "reasoning", "tool_start", "tool_end",
+                                      "retry", "compaction_start", "compaction", "compaction_failed",
+                                      "turn_end", "idle"):
+                                emit("@@FH_EV " + json.dumps(ev, ensure_ascii=False))
+                                if et in ("user", "model_call", "text", "reasoning", "tool_start"):
+                                    emit("@@EXT_BUSY")
+                                elif et in ("turn_end", "idle"):
+                                    emit("@@EXT_IDLE")
+                    if (now - last_alive) >= 10.0:
+                        last_alive = now
+                        emit("@@ALIVE")
+            finally:
+                try: conn.close()
+                except Exception: pass
+            return True
+
+        if kind == "freehand":
+            while try_freehand_sse():
+                time.sleep(0.5)
+
+        targets = []
+        if kind == "agy":
+            base = os.path.expanduser(f"~/.gemini/{agy_dir}")
+            targets = [
+                os.path.join(base, "brain", sid, ".system_generated", "logs", "transcript.jsonl"),
+                os.path.join(base, "conversations", sid + ".db"),
+                os.path.join(base, "conversations", sid + ".db-wal"),
+            ]
+        elif kind == "freehand":
+            sdir = os.path.expanduser(f"~/.freehand/sessions/{sid}")
+            targets = [
+                os.path.join(sdir, "transcript.json"),
+                os.path.join(sdir, ".state", "meta.json"),
+            ]
+        elif spath:
+            targets = [os.path.expanduser(spath)]
+        def snapshot():
+            sig = []
+            for p in targets:
+                try:
+                    st = os.stat(p)
+                    sig.append((st.st_mtime_ns, st.st_size))
+                except OSError:
+                    sig.append((0, 0))
+            return tuple(sig)
+        prev = snapshot()
+        last_alive = time.monotonic()
+        last_change = 0.0
+        busy_sent = False
+        emit("@@ALIVE")
+        while True:
+            time.sleep(0.35)
+            now = time.monotonic()
+            # Freehand 若中途拉起了后台 daemon，自动升级到零延迟 SSE
+            if kind == "freehand" and os.path.isfile(os.path.expanduser("~/.freehand/web.json")):
+                if try_freehand_sse():
+                    prev = snapshot()
+                    continue
+            cur = snapshot()
+            if cur != prev:
+                prev = cur
+                last_change = now
+                emit("@@CHANGED")
+                if not busy_sent:
+                    busy_sent = True
+                    emit("@@EXT_BUSY")
+            elif busy_sent and (now - last_change) > 6.0:
+                busy_sent = False
+                emit("@@EXT_IDLE")
+            if (now - last_alive) >= 10.0:
+                last_alive = now
+                emit("@@ALIVE")
+        CONCH_WATCH
+        """
     }
 }

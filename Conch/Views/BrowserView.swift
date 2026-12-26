@@ -5,8 +5,10 @@ import WebKit
 /// A browser tab: address bar on top, the page below. The assistant can drive the
 /// same page; while it does, the page is outlined and says what it's doing.
 struct BrowserView: View {
+    @ObserveHotReload var hotReload  // 热重载：换入新代码后重算 body（HotReload.swift）
     let page: BrowserPage
     @State private var address = ""
+    @State private var picking = false
     @AppStorage(SearchEngine.key) private var searchEngine = SearchEngine.google
     @AppStorage(PageTranslator.autoKey) private var autoTranslate = true
     @FocusState private var addressFocused: Bool
@@ -29,6 +31,17 @@ struct BrowserView: View {
                 }
             }
             .overlay { AgentOutline(activity: page.agentActivity) }
+            .overlay(alignment: .bottom) {
+                if let pick = page.picked {
+                    PickCard(pick: pick) { text in copy(text) } onSend: {
+                        sendPick(pick)
+                    } onClose: {
+                        page.clearPick()
+                    }
+                    .padding(16)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
             .overlay {
                 if let dialog = page.dialog {
                     DialogCard(dialog: dialog, host: page.url?.host() ?? "") { accept, text in
@@ -55,9 +68,17 @@ struct BrowserView: View {
         .onChange(of: addressFocused) {
             if !addressFocused { address = page.readableAddress }
         }
+        .onChange(of: page.picked) {
+            if page.picked != nil { picking = false }
+        }
+        .onDisappear {
+            if picking { page.stopPicking() }
+            picking = false
+        }
         .translationTask(page.translator.configuration) { session in
             await page.translator.run(session)
         }
+        .hotReloadable()
     }
 
     /// Shown once the page turns out to be in another language: translate, or back to the original.
@@ -77,6 +98,19 @@ struct BrowserView: View {
             .foregroundStyle(translator.isOn ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
             .help(translator.isOn ? "显示原文" : "翻译网页")
         }
+    }
+
+    /// Hands the picked element to the open agent conversation, if there is one.
+    private func sendPick(_ pick: BrowserPick) {
+        guard let conversation = AgentHub.shared.selected else { return }
+        var lines = [String(localized: "我在网页上点了一个元素：")]
+        if !pick.url.isEmpty { lines.append(pick.url) }
+        if !pick.selector.isEmpty { lines.append(String(localized: "选择器：") + pick.selector) }
+        if !pick.text.isEmpty { lines.append(String(localized: "文本：") + pick.text) }
+        if !pick.style.isEmpty { lines.append(pick.style) }
+        if !pick.html.isEmpty { lines.append(pick.html) }
+        conversation.send(lines.joined(separator: "\n"))
+        page.clearPick()
     }
 
     private var bar: some View {
@@ -107,6 +141,18 @@ struct BrowserView: View {
                         addressFocused = false
                     }
                 translateButton
+                if !page.isBlank {
+                    Button {
+                        picking.toggle()
+                        if picking { page.startPicking() } else { page.stopPicking() }
+                    } label: {
+                        Image(systemName: "scope")
+                            .font(.system(size: 11, weight: picking ? .semibold : .regular))
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(picking ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                    .help("拾取网页元素")
+                }
                 if !page.isBlank {
                     Button { page.reloadOrStop() } label: {
                         Image(systemName: page.isLoading ? "xmark" : "arrow.clockwise")
@@ -253,7 +299,7 @@ private struct AgentOutline: View {
     }
 }
 
-private struct ProblemBanner: View {
+struct ProblemBanner: View {
     let message: String
     let retry: () -> Void
 
@@ -277,7 +323,7 @@ private struct ProblemBanner: View {
 }
 
 /// The page's alert(), confirm() or prompt().
-private struct DialogCard: View {
+struct DialogCard: View {
     let dialog: BrowserDialog
     let host: String
     let respond: (Bool, String?) -> Void
@@ -323,7 +369,7 @@ private struct DialogCard: View {
 /// Hosts the page's long-lived web view. The view belongs to the page, not to this
 /// wrapper, so switching tabs never reloads it.
 #if os(macOS)
-private struct WebViewHost: NSViewRepresentable {
+struct WebViewHost: NSViewRepresentable {
     let webView: WKWebView
 
     func makeNSView(context: Context) -> NSView {
@@ -348,7 +394,7 @@ private struct WebViewHost: NSViewRepresentable {
     }
 }
 #else
-private struct WebViewHost: UIViewRepresentable {
+struct WebViewHost: UIViewRepresentable {
     let webView: WKWebView
 
     func makeUIView(context: Context) -> UIView {
@@ -373,3 +419,55 @@ private struct WebViewHost: UIViewRepresentable {
     }
 }
 #endif
+
+
+/// What was just picked in the page: find it again, describe it, hand it to an agent.
+private struct PickCard: View {
+    let pick: BrowserPick
+    let onCopy: (String) -> Void
+    let onSend: () -> Void
+    let onClose: () -> Void
+    @State private var copied = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Label(pick.tag.isEmpty ? String(localized: "元素") : pick.tag, systemImage: "scope")
+                    .font(.callout.weight(.semibold))
+                Spacer()
+                Button(action: onClose) {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+            Text(pick.selector)
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+                .textSelection(.enabled)
+            if !pick.text.isEmpty {
+                Text(pick.text)
+                    .font(.caption)
+                    .lineLimit(2)
+            }
+            HStack(spacing: 8) {
+                Button(copied ? String(localized: "已拷贝") : String(localized: "拷贝选择器")) {
+                    onCopy(pick.selector)
+                    copied = true
+                }
+                Button(String(localized: "发给 agent"), action: onSend)
+                    .buttonStyle(.borderedProminent)
+                Spacer()
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+        .padding(14)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 1)
+        }
+    }
+}

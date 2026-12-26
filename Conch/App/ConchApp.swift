@@ -1,5 +1,8 @@
 import SwiftData
 import SwiftUI
+#if os(iOS)
+import UserNotifications
+#endif
 
 @main
 struct ConchApp: App {
@@ -23,11 +26,21 @@ struct ConchApp: App {
     #endif
 
     init() {
+        #if os(iOS)
+        // 通知点进来要在启动这一次就认得出（等界面出现再设就晚了）。
+        UNUserNotificationCenter.current().delegate = AgentNotifier.delegate
+        #endif
+        #if HOT_RELOAD
+        HotReloader.start()  // Linux 编的开发包：等 tools/linux-dev.sh 推来的换入（HotReload.swift）
+        #endif
         // The built-in Linux was removed (2026-09-30); its Alpine system and installed
         // packages sat in Application Support/Linux. The shared folder is elsewhere (Documents).
         DispatchQueue.global(qos: .utility).async {
             try? FileManager.default.removeItem(at: URL.applicationSupportDirectory.appending(path: "Linux", directoryHint: .isDirectory))
         }
+        #if DEBUG && os(iOS) && CONCH_SCULTA
+        ScultaSelfCheck.scheduleIfRequested()
+        #endif
     }
 
     var body: some Scene {
@@ -42,6 +55,7 @@ struct ConchApp: App {
             switch phase {
             case .background:
                 BackgroundKeeper.shared.appDidEnterBackground()
+                WidgetSync.shared.scheduleBackgroundRefresh()
                 ShareService.shared.stopListening()
                 backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "keep-sessions") {
                     UIApplication.shared.endBackgroundTask(backgroundTask)
@@ -50,6 +64,7 @@ struct ConchApp: App {
             case .active:
                 Tailscale.shared.startIfEnabled()
                 BackgroundKeeper.shared.appDidBecomeActive()
+                WidgetSync.shared.start()
                 ShareService.shared.updateListening()
                 if backgroundTask != .invalid {
                     UIApplication.shared.endBackgroundTask(backgroundTask)
@@ -69,6 +84,12 @@ struct ConchApp: App {
             #endif
         }
         .modelContainer(Self.container)
+        #if os(iOS)
+        // Woken in the background to bring the home-screen widgets up to date.
+        .backgroundTask(.appRefresh(WidgetSync.refreshTaskID)) {
+            await WidgetSync.shared.backgroundRefresh()
+        }
+        #endif
         #if os(macOS)
         .windowToolbarStyle(.unified(showsTitle: false))
         .defaultSize(width: 1100, height: 700)
@@ -96,6 +117,8 @@ extension Notification.Name {
     static let conchSessionConnected = Notification.Name("conchSessionConnected")
     /// A web link was tapped (terminal, chat text); `object` is the URL. Opens in the built-in browser.
     static let conchOpenLink = Notification.Name("conchOpenLink")
+    /// 点了「agent 在等你」的通知；`object` 是会话的 UUID，进到那个对话。
+    static let conchOpenAgentConversation = Notification.Name("conchOpenAgentConversation")
 }
 
 extension URL {

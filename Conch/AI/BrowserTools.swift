@@ -392,7 +392,7 @@ final class BrowserToolbox {
     }
 
     /// Whether clicking or submitting this looks like it spends money, deletes, sends or agrees to something.
-    private nonisolated static let riskyWords = [
+    nonisolated static let riskyWords = [
         "支付", "付款", "购买", "买", "下单", "结算", "订单", "转账", "汇款", "充值", "捐", "删除", "移除", "清空", "注销", "退订", "取消订阅",
         "发送", "发布", "发表", "提交", "确认", "签署", "授权", "同意", "接受", "绑定",
         "pay", "buy", "purchase", "order", "checkout", "delete", "remove", "destroy", "send", "transfer", "publish", "post",
@@ -402,7 +402,7 @@ final class BrowserToolbox {
     /// Links only navigate, so only the ones that clearly act are treated as risky.
     private nonisolated static let riskyLinkWords = ["支付", "付款", "删除", "移除", "注销", "退订", "取消订阅", "pay", "delete", "remove", "unsubscribe", "deactivate"]
 
-    private static func isRisky(_ text: String, words: [String] = riskyWords) -> Bool {
+    static func isRisky(_ text: String, words: [String] = riskyWords) -> Bool {
         let text = text.lowercased()
         return words.contains { word in
             if word.unicodeScalars.allSatisfy(\.isASCII) {

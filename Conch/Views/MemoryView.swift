@@ -18,6 +18,26 @@ struct MemoryView: View {
             .conchCard()
 
             Section {
+                if let profile = UserProfileContext.load() {
+                    HStack {
+                        Label(profile.fileName, systemImage: "doc.text.fill")
+                        Spacer()
+                        Text("\(profile.content.count) 字符")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    Label("未检测到 PROFILE.md", systemImage: "doc.text")
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("个人档案（PROFILE.md）")
+            } footer: {
+                Text("在共享文件夹（文件 › 我的 iPhone › Conch）根目录放置 PROFILE.md（或 CLAUDE.md），新对话首轮会自动加载你的项目索引与工作习惯；仅保存在本机，不写入代码。")
+            }
+            .conchCard()
+
+            Section {
                 ForEach(store.entries.reversed()) { entry in
                     Button { editing = entry } label: {
                         VStack(alignment: .leading, spacing: 3) {

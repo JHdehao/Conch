@@ -1,274 +1,5 @@
 import Foundation
 
-enum AIProvider: String, CaseIterable, Identifiable {
-    case anthropic
-    case openAICompatible
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .anthropic: "Claude（Anthropic）"
-        case .openAICompatible: String(localized: "OpenAI 兼容接口")
-        }
-    }
-
-    var defaultBaseURL: String {
-        switch self {
-        case .anthropic: "https://api.anthropic.com"
-        case .openAICompatible: "https://api.openai.com/v1"
-        }
-    }
-
-    var defaultModel: String {
-        switch self {
-        case .anthropic: "claude-opus-5"
-        case .openAICompatible: ""
-        }
-    }
-
-    var keyAccount: String { "ai-api-key-\(rawValue)" }
-}
-
-enum AIKey {
-    static let provider = "ai.provider"
-    static let baseURL = "ai.baseURL"
-    static let model = "ai.model"
-    static let wireAPI = "ai.wireAPI"
-}
-
-/// Which request format an OpenAI-style service speaks. OpenAI's newer models
-/// only take the Responses API; most other services still use Chat Completions.
-enum WireAPI: String, CaseIterable, Identifiable, Sendable {
-    case auto
-    case chatCompletions
-    case responses
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .auto: String(localized: "自动")
-        case .chatCompletions: "Chat Completions"
-        case .responses: "Responses"
-        }
-    }
-}
-
-/// The current AI settings, read from UserDefaults and the Keychain.
-struct AIConfiguration: Sendable {
-    var provider: AIProvider
-    var baseURL: String
-    var model: String
-    var apiKey: String
-    var wireAPI: WireAPI = .auto
-
-    static func load() -> AIConfiguration? {
-        let defaults = UserDefaults.standard
-        let provider = AIProvider(rawValue: defaults.string(forKey: AIKey.provider) ?? "") ?? .anthropic
-        guard let apiKey = Keychain.string(for: provider.keyAccount), !apiKey.isEmpty else { return nil }
-        let baseURL = defaults.string(forKey: AIKey.baseURL).flatMap { $0.isEmpty ? nil : $0 } ?? provider.defaultBaseURL
-        let model = defaults.string(forKey: AIKey.model).flatMap { $0.isEmpty ? nil : $0 } ?? provider.defaultModel
-        guard !model.isEmpty else { return nil }
-        let wireAPI = WireAPI(rawValue: defaults.string(forKey: AIKey.wireAPI) ?? "") ?? .auto
-        return AIConfiguration(provider: provider, baseURL: baseURL, model: model, apiKey: apiKey, wireAPI: wireAPI)
-    }
-
-    private var host: String { URL(string: baseURL)?.host?.lowercased() ?? "" }
-
-    /// Where requests go, e.g. "api.anthropic.com".
-    var serviceHost: String { host.isEmpty ? baseURL : host }
-
-    /// OpenCode Go routes each model family to one endpoint and wants a session
-    /// header on every request (https://opencode.ai/docs/go/).
-    var isOpenCode: Bool { host == "opencode.ai" || host.hasSuffix(".opencode.ai") }
-
-    enum Endpoint: Equatable {
-        case anthropicMessages
-        case chatCompletions
-        case responses
-    }
-
-    var endpoint: Endpoint {
-        if provider == .anthropic { return .anthropicMessages }
-        switch wireAPI {
-        case .chatCompletions: return .chatCompletions
-        case .responses: return .responses
-        case .auto: break
-        }
-        let model = model.lowercased()
-        if isOpenCode {
-            if ["gpt-", "grok-", "muse-"].contains(where: model.hasPrefix) { return .responses }
-            if ["minimax-", "qwen3"].contains(where: model.hasPrefix) { return .anthropicMessages }
-            return .chatCompletions
-        }
-        if host == "api.openai.com" { return .responses }
-        return .chatCompletions
-    }
-
-    /// Base URL in the form the Anthropic backend expects (it appends /v1/messages).
-    var anthropicBaseURL: String {
-        var base = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
-        if provider != .anthropic, base.hasSuffix("/v1") { base = String(base.dropLast(3)) }
-        return base
-    }
-}
-
-extension AIConfiguration {
-    /// The service's model ids: GET /v1/models on Anthropic, /models on OpenAI-style APIs.
-    func listModels() async throws -> [String] {
-        try await modelListing().compactMap { $0["id"]?.string }
-    }
-
-    /// Context window sizes the listing reports, by model id. Services name the field
-    /// differently (OpenRouter context_length, Anthropic max_input_tokens, vLLM
-    /// max_model_len…); many, OpenAI's included, don't report one at all.
-    func contextWindows() async throws -> [String: Int] {
-        let keys = ["context_length", "context_window", "max_context_length", "max_input_tokens", "max_model_len", "input_token_limit"]
-        var windows: [String: Int] = [:]
-        for model in try await modelListing() {
-            guard let id = model["id"]?.string,
-                  let window = keys.lazy.compactMap({ model[$0]?.int }).first ?? model["top_provider"]?["context_length"]?.int,
-                  window > 0 else { continue }
-            windows[id] = window
-        }
-        return windows
-    }
-
-    private func modelListing() async throws -> [JSONValue] {
-        let url: URL?
-        var headers = commonHeaders(self, session: UUID().uuidString)
-        switch provider {
-        case .anthropic:
-            url = URL(string: anthropicBaseURL + "/v1/models?limit=100")
-            headers["x-api-key"] = apiKey
-            headers["anthropic-version"] = "2023-06-01"
-        case .openAICompatible:
-            url = URL(string: (baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL) + "/models")
-            headers["Authorization"] = "Bearer \(apiKey)"
-        }
-        guard let url else { throw LLMError.badResponse }
-        var request = URLRequest(url: url, timeoutInterval: 15)
-        headers.forEach { request.setValue($1, forHTTPHeaderField: $0) }
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200, let json = try? JSONValue.parse(data),
-              let list = json["data"]?.array
-        else { throw LLMError.badResponse }
-        return list
-    }
-}
-
-/// Builds the backend for the configured service and endpoint.
-func makeBackend(_ config: AIConfiguration) -> LLMBackend {
-    switch config.endpoint {
-    case .anthropicMessages: AnthropicBackend(config: config)
-    case .chatCompletions: OpenAICompatibleBackend(config: config)
-    case .responses: OpenAIResponsesBackend(config: config)
-    }
-}
-
-/// Headers every request carries: an app user agent, and OpenCode's per-conversation session id.
-private func commonHeaders(_ config: AIConfiguration, session: String) -> [String: String] {
-    var headers = ["User-Agent": "Conch/\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")"]
-    if config.isOpenCode { headers["x-opencode-session"] = session }
-    return headers
-}
-
-struct ToolSpec: Sendable {
-    let name: String
-    let description: String
-    let schema: JSONValue
-}
-
-struct ToolCall: Sendable {
-    let id: String
-    let name: String
-    let input: JSONValue
-}
-
-struct ToolOutput: Sendable {
-    let callID: String
-    let content: String
-    let isError: Bool
-    /// Pictures that go with the result (browser screenshots).
-    var images: [ToolImage] = []
-}
-
-struct ToolImage: Sendable {
-    let mediaType: String
-    let base64: String
-}
-
-struct ModelTurn: Sendable {
-    var text: String
-    var toolCalls: [ToolCall]
-    /// Set when the model stopped for a reason the user should hear about.
-    var notice: String?
-    /// The conversation's size after this reply: what the request sent plus the reply.
-    var contextTokens: Int?
-}
-
-enum LLMError: LocalizedError {
-    case http(Int, String)
-    case badResponse
-    case invalidURL
-
-    var errorDescription: String? {
-        switch self {
-        case .http(let status, let body):
-            switch status {
-            case 401: String(localized: "API Key 无效或已过期（401）。请在设置 → AI 助手里检查。")
-            case 403: String(localized: "没有权限访问这个模型（403）。")
-            case 404: String(localized: "接口地址或模型名不对（404）。\n\(body.prefix(300))")
-            case 429: String(localized: "请求太频繁或额度用完了（429），稍后再试。")
-            case 529, 503: String(localized: "AI 服务暂时繁忙（\(status)），稍后再试。")
-            default: String(localized: "AI 服务返回错误（\(status)）：\(body.prefix(400))")
-            }
-        case .badResponse: String(localized: "无法解析 AI 服务的响应。")
-        case .invalidURL: String(localized: "API 地址格式不正确。")
-        }
-    }
-}
-
-/// One model provider. Each owns its conversation history in its own wire format.
-protocol LLMBackend: AnyObject, Sendable {
-    /// A user message, with any files attached to it.
-    func appendUser(_ text: String, attachments: [Attachment])
-    /// Adds an earlier assistant reply as plain text (when rebuilding a saved chat).
-    func appendAssistant(_ text: String)
-    func send(system: String, tools: [ToolSpec]) async throws -> ModelTurn
-    func appendToolResults(_ results: [ToolOutput])
-    func reset()
-    /// The conversation in the provider's own wire format, for saving and restoring.
-    var history: JSONValue { get set }
-}
-
-extension LLMBackend {
-    func appendUser(_ text: String) { appendUser(text, attachments: []) }
-}
-
-private func post(_ url: URL, headers: [String: String], body: JSONValue) async throws -> JSONValue {
-    // Replies aren't streamed and a model may think for minutes before answering.
-    var request = URLRequest(url: url, timeoutInterval: 600)
-    request.httpMethod = "POST"
-    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
-    request.httpBody = body.encoded()
-
-    let (data, response): (Data, URLResponse)
-    do {
-        (data, response) = try await URLSession.shared.data(for: request)
-    } catch let error as URLError where error.code == .networkConnectionLost {
-        // A reused connection the server had already closed; one fresh attempt.
-        (data, response) = try await URLSession.shared.data(for: request)
-    }
-    let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-    guard (200..<300).contains(status) else {
-        throw LLMError.http(status, String(decoding: data, as: UTF8.self))
-    }
-    return try JSONValue.parse(data)
-}
-
 // MARK: - Anthropic Messages API
 
 final class AnthropicBackend: LLMBackend, @unchecked Sendable {
@@ -276,6 +7,8 @@ final class AnthropicBackend: LLMBackend, @unchecked Sendable {
     private let lock = NSLock()
     private var messages: [JSONValue] = []
     private var session = UUID().uuidString
+    /// Disabled automatically if a third-party Anthropic-compatible proxy rejects block-level cache_control.
+    private var supportsBlockCache = true
 
     init(config: AIConfiguration) {
         self.config = config
@@ -342,17 +75,27 @@ final class AnthropicBackend: LLMBackend, @unchecked Sendable {
         }
     }
 
-    func send(system: String, tools: [ToolSpec]) async throws -> ModelTurn {
+    func send(system: String, tools: [ToolSpec], onDelta: ReplyHandler?) async throws -> ModelTurn {
         guard let url = URL(string: config.anthropicBaseURL + "/v1/messages") else { throw LLMError.invalidURL }
 
+        let useBlockCache = !isFirstParty && lock.withLock { supportsBlockCache }
+        let systemPayload: JSONValue = useBlockCache
+            ? .array([["type": "text", "text": .string(system), "cache_control": ["type": "ephemeral"]]])
+            : .string(system)
         var body: [String: JSONValue] = [
             "model": .string(config.model),
             "max_tokens": 16000,
-            "system": .string(system),
+            "system": systemPayload,
             "messages": .array(lock.withLock { messages }),
         ]
         if !tools.isEmpty {
-            body["tools"] = .array(tools.map { ["name": .string($0.name), "description": .string($0.description), "input_schema": $0.schema] })
+            var encodedTools: [[String: JSONValue]] = tools.map {
+                ["name": .string($0.name), "description": .string($0.description), "input_schema": $0.schema]
+            }
+            if useBlockCache, !encodedTools.isEmpty {
+                encodedTools[encodedTools.count - 1]["cache_control"] = ["type": "ephemeral"]
+            }
+            body["tools"] = .array(encodedTools.map { .object($0) })
         }
         var headers = commonHeaders(config, session: lock.withLock { session })
         headers["x-api-key"] = config.apiKey
@@ -368,13 +111,17 @@ final class AnthropicBackend: LLMBackend, @unchecked Sendable {
             body["cache_control"] = ["type": "ephemeral"]
         }
 
+        let metrics = TurnMetricsTracker()
         let response: JSONValue
         do {
-            response = try await post(url, headers: headers, body: .object(body))
+            response = try await streamPost(url, headers: headers, body: .object(body), format: .anthropic, onDelta: metrics.wrap(onDelta))
+        } catch LLMError.http(400, let detail) where useBlockCache && detail.lowercased().contains("cache") {
+            lock.withLock { supportsBlockCache = false }
+            return try await send(system: system, tools: tools, onDelta: onDelta)
         } catch LLMError.http(400, _) where AssistantAttachments.containsMedia(lock.withLock { messages }) {
             // Likely a model (MiniMax, Qwen…) that doesn't take images or PDFs.
             lock.withLock { messages = AssistantAttachments.withoutMedia(messages, textType: "text") }
-            var turn = try await send(system: system, tools: tools)
+            var turn = try await send(system: system, tools: tools, onDelta: onDelta)
             turn.notice = [AssistantAttachments.unsupportedNotice, turn.notice].compactMap { $0 }.joined(separator: "\n")
             return turn
         }
@@ -388,6 +135,8 @@ final class AnthropicBackend: LLMBackend, @unchecked Sendable {
             switch block["type"]?.string {
             case "text":
                 turn.text += block["text"]?.string ?? ""
+            case "thinking":
+                turn.thinking += block["thinking"]?.string ?? ""
             case "tool_use":
                 if let id = block["id"]?.string, let name = block["name"]?.string {
                     turn.toolCalls.append(ToolCall(id: id, name: name, input: block["input"] ?? [:]))
@@ -397,8 +146,15 @@ final class AnthropicBackend: LLMBackend, @unchecked Sendable {
             }
         }
         if let usage = response["usage"], let input = usage["input_tokens"]?.int {
-            turn.contextTokens = input + (usage["cache_read_input_tokens"]?.int ?? 0) + (usage["cache_creation_input_tokens"]?.int ?? 0)
-                + (usage["output_tokens"]?.int ?? 0)
+            // Split up: one long `?? 0` sum times out the type checker on slower Macs.
+            let cacheRead: Int = usage["cache_read_input_tokens"]?.int ?? 0
+            let cacheWrite: Int = usage["cache_creation_input_tokens"]?.int ?? 0
+            let output: Int = usage["output_tokens"]?.int ?? 0
+            let totalInput = input + cacheRead + cacheWrite
+            turn.contextTokens = totalInput + output
+            metrics.apply(to: &turn, inputTokens: totalInput, outputTokens: output, cacheReadTokens: cacheRead)
+        } else {
+            metrics.apply(to: &turn, inputTokens: nil, outputTokens: nil, cacheReadTokens: nil)
         }
         switch response["stop_reason"]?.string {
         case "refusal":
@@ -464,7 +220,7 @@ final class OpenAICompatibleBackend: LLMBackend, @unchecked Sendable {
         }
     }
 
-    func send(system: String, tools: [ToolSpec]) async throws -> ModelTurn {
+    func send(system: String, tools: [ToolSpec], onDelta: ReplyHandler?) async throws -> ModelTurn {
         let base = config.baseURL.hasSuffix("/") ? String(config.baseURL.dropLast()) : config.baseURL
         guard let url = URL(string: base + "/chat/completions") else { throw LLMError.invalidURL }
 
@@ -480,13 +236,14 @@ final class OpenAICompatibleBackend: LLMBackend, @unchecked Sendable {
         }
         var headers = commonHeaders(config, session: lock.withLock { session })
         headers["Authorization"] = "Bearer \(config.apiKey)"
+        let metrics = TurnMetricsTracker()
         let response: JSONValue
         do {
-            response = try await post(url, headers: headers, body: .object(body))
+            response = try await streamPost(url, headers: headers, body: .object(body), format: .chatCompletions, onDelta: metrics.wrap(onDelta))
         } catch LLMError.http(400, _) where AssistantAttachments.containsMedia(history) {
             // Text-only models (DeepSeek and others) reject image parts.
             lock.withLock { messages = AssistantAttachments.withoutMedia(messages, textType: "text") }
-            var turn = try await send(system: system, tools: tools)
+            var turn = try await send(system: system, tools: tools, onDelta: onDelta)
             turn.notice = [AssistantAttachments.unsupportedNotice, turn.notice].compactMap { $0 }.joined(separator: "\n")
             return turn
         }
@@ -505,13 +262,26 @@ final class OpenAICompatibleBackend: LLMBackend, @unchecked Sendable {
         lock.withLock { messages.append(stored) }
 
         var turn = ModelTurn(text: message["content"]?.string ?? "", toolCalls: [])
+        turn.thinking = message["reasoning_content"]?.string ?? message["reasoning"]?.string ?? ""
         for call in message["tool_calls"]?.array ?? [] {
             guard let id = call["id"]?.string, let function = call["function"], let name = function["name"]?.string else { continue }
             let arguments = function["arguments"]?.string.flatMap { JSONValue.parse($0) } ?? [:]
             turn.toolCalls.append(ToolCall(id: id, name: name, input: arguments))
         }
         if choice["finish_reason"]?.string == "length" { turn.notice = String(localized: "回复太长被截断了。") }
-        turn.contextTokens = response["usage"]?["total_tokens"]?.int
+        if let usage = response["usage"] {
+            let promptTokens = usage["prompt_tokens"]?.int
+            let outputTokens = usage["completion_tokens"]?.int
+            let cached = usage["prompt_tokens_details"]?["cached_tokens"]?.int
+                ?? usage["prompt_cache_hit_tokens"]?.int
+                ?? usage["cache_read_input_tokens"]?.int
+                ?? usage["opencode"]?["tokens"]?["cache_read"]?.int
+            turn.contextTokens = usage["total_tokens"]?.int
+                ?? ((promptTokens ?? 0) + (outputTokens ?? 0) > 0 ? (promptTokens ?? 0) + (outputTokens ?? 0) : nil)
+            metrics.apply(to: &turn, inputTokens: promptTokens, outputTokens: outputTokens, cacheReadTokens: cached)
+        } else {
+            metrics.apply(to: &turn, inputTokens: nil, outputTokens: nil, cacheReadTokens: nil)
+        }
         return turn
     }
 }
@@ -527,6 +297,8 @@ final class OpenAIResponsesBackend: LLMBackend, @unchecked Sendable {
     private var session = UUID().uuidString
     /// Off once a service turns down encrypted reasoning.
     private var carriesReasoning = true
+    /// Off once a service (or a model that doesn't reason) turns down reasoning summaries.
+    private var asksSummary = true
 
     init(config: AIConfiguration) {
         self.config = config
@@ -571,7 +343,7 @@ final class OpenAIResponsesBackend: LLMBackend, @unchecked Sendable {
         }
     }
 
-    func send(system: String, tools: [ToolSpec]) async throws -> ModelTurn {
+    func send(system: String, tools: [ToolSpec], onDelta: ReplyHandler?) async throws -> ModelTurn {
         let base = config.baseURL.hasSuffix("/") ? String(config.baseURL.dropLast()) : config.baseURL
         guard let url = URL(string: base + "/responses") else { throw LLMError.invalidURL }
 
@@ -593,18 +365,26 @@ final class OpenAIResponsesBackend: LLMBackend, @unchecked Sendable {
         // if it comes back encrypted and is sent again, as Codex does.
         let reasoning = lock.withLock { carriesReasoning }
         if reasoning { body["include"] = ["reasoning.encrypted_content"] }
+        // The reasoning itself is never shown; a summary of it is, when streaming.
+        let summary = onDelta != nil && lock.withLock { asksSummary }
+        if summary { body["reasoning"] = ["summary": "auto"] }
+        let metrics = TurnMetricsTracker()
         let response: JSONValue
         do {
-            response = try await post(url, headers: headers, body: .object(body))
+            response = try await streamPost(url, headers: headers, body: .object(body), format: .responses, onDelta: metrics.wrap(onDelta))
+        } catch LLMError.http(400, let detail) where summary && (detail.contains("summar") || detail.contains("reasoning")) {
+            // If it was the encrypted reasoning after all, the retry ends up in the case below.
+            lock.withLock { asksSummary = false }
+            return try await send(system: system, tools: tools, onDelta: onDelta)
         } catch LLMError.http(400, let detail) where reasoning && (detail.contains("include") || detail.contains("encrypted")) {
             lock.withLock {
                 carriesReasoning = false
                 input = input.filter { $0["type"]?.string != "reasoning" }
             }
-            return try await send(system: system, tools: tools)
+            return try await send(system: system, tools: tools, onDelta: onDelta)
         } catch LLMError.http(400, _) where AssistantAttachments.containsMedia(lock.withLock { input }) {
             lock.withLock { input = AssistantAttachments.withoutMedia(input, textType: "input_text") }
-            var turn = try await send(system: system, tools: tools)
+            var turn = try await send(system: system, tools: tools, onDelta: onDelta)
             turn.notice = [AssistantAttachments.unsupportedNotice, turn.notice].compactMap { $0 }.joined(separator: "\n")
             return turn
         }
@@ -628,6 +408,9 @@ final class OpenAIResponsesBackend: LLMBackend, @unchecked Sendable {
                 // Replayed without server ids: with store=false they can't be looked up.
                 replay.append(["type": "function_call", "call_id": .string(callID), "name": .string(name), "arguments": .string(arguments)])
             case "reasoning":
+                let parts = (item["summary"]?.array ?? []) + (item["content"]?.array ?? [])
+                let thought = parts.compactMap { $0["text"]?.string }.joined(separator: "\n\n")
+                if !thought.isEmpty { turn.thinking += (turn.thinking.isEmpty ? "" : "\n\n") + thought }
                 // Sent back as is (minus the server id, which can't be looked up with store=false).
                 guard reasoning, let encrypted = item["encrypted_content"]?.string else { continue }
                 replay.append(["type": "reasoning", "encrypted_content": .string(encrypted), "summary": item["summary"] ?? .array([])])
@@ -636,7 +419,16 @@ final class OpenAIResponsesBackend: LLMBackend, @unchecked Sendable {
             }
         }
         lock.withLock { input += replay }
-        turn.contextTokens = response["usage"]?["total_tokens"]?.int
+        if let usage = response["usage"] {
+            let inputTokens = usage["input_tokens"]?.int
+            let outputTokens = usage["output_tokens"]?.int
+            let cached = usage["input_tokens_details"]?["cached_tokens"]?.int
+            turn.contextTokens = usage["total_tokens"]?.int
+                ?? ((inputTokens ?? 0) + (outputTokens ?? 0) > 0 ? (inputTokens ?? 0) + (outputTokens ?? 0) : nil)
+            metrics.apply(to: &turn, inputTokens: inputTokens, outputTokens: outputTokens, cacheReadTokens: cached)
+        } else {
+            metrics.apply(to: &turn, inputTokens: nil, outputTokens: nil, cacheReadTokens: nil)
+        }
         if response["status"]?.string == "incomplete" {
             turn.notice = response["incomplete_details"]?["reason"]?.string == "max_output_tokens" ? String(localized: "回复太长被截断了。") : String(localized: "回复没有完整生成。")
         }

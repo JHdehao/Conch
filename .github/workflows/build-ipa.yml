@@ -1,4 +1,4 @@
-name: Build unsigned IPA (Release)
+name: Build Apple Apps (iOS + macOS)
 
 on:
   workflow_dispatch:
@@ -9,11 +9,13 @@ on:
       - 'ConchWidgets/**'
       - 'Shared/**'
       - 'Conch.xcodeproj/**'
+      - 'Conch-Info.plist'
       - 'Frameworks/**'
       - '.github/workflows/build-ipa.yml'
 
 jobs:
-  build:
+  build-ios:
+    name: Build iOS unsigned IPA
     runs-on: macos-26
     timeout-minutes: 60
     steps:
@@ -24,39 +26,35 @@ jobs:
           sw_vers
           xcodebuild -version
 
-      - name: Build (无签名)
+      - name: Build iOS (unsigned Release)
         run: |
           set -o pipefail
-          # 每个包可辨认：build 号 = CI 运行序号，版本号 0.1.<序号>（SideStore 按版本号判断有无更新），
-          # 提交号写进 Info.plist（设置页底部显示）
           xcodebuild -project Conch.xcodeproj -scheme Conch -configuration Release \
             MARKETING_VERSION=0.1.${{ github.run_number }} CURRENT_PROJECT_VERSION=${{ github.run_number }} \
             CONCH_COMMIT=${GITHUB_SHA::7} \
-            -derivedDataPath build/dd \
+            -derivedDataPath build/dd-ios \
             -destination 'generic/platform=iOS' \
             -skipPackageUpdates -skipPackagePluginValidation -skipMacroValidation \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            build 2>&1 | tee "$RUNNER_TEMP/conch-build.log" | tail -40
+            build 2>&1 | tee "$RUNNER_TEMP/conch-ios-build.log" | tail -40
 
-      - name: 编译报错
+      - name: Show iOS compile errors
         if: failure()
         run: |
-          grep -E ": error:|BUILD FAILED" "$RUNNER_TEMP/conch-build.log" | sed -E 's#^.*/Conch/Conch/##' | sort -u | head -40
+          grep -E ": error:|BUILD FAILED" "$RUNNER_TEMP/conch-ios-build.log" | sed -E 's#^.*/Conch/Conch/##' | sort -u | head -40
 
-      - name: 打包 IPA
+      - name: Package IPA
         run: |
           set -euo pipefail
-          APP=build/dd/Build/Products/Release-iphoneos/Conch.app
+          APP=build/dd-ios/Build/Products/Release-iphoneos/Conch.app
           test -d "$APP"
-          # 实时活动 / 灵动岛的扩展必须在包里
           test -d "$APP/PlugIns/ConchWidgets.appex"
           rm -rf out && mkdir -p out/Payload
           cp -R "$APP" out/Payload/
           cd out && zip -qry Conch-unsigned.ipa Payload
           ls -lh Conch-unsigned.ipa
           shasum -a 256 Conch-unsigned.ipa | cut -c1-16
-          # 崩溃符号化用
-          (cd ../build/dd/Build/Products/Release-iphoneos && zip -qry ../../../../../out/Conch-dSYM.zip Conch.app.dSYM) || echo "没有 dSYM，跳过"
+          (cd ../build/dd-ios/Build/Products/Release-iphoneos && zip -qry ../../../../../out/Conch-dSYM.zip Conch.app.dSYM) || echo "No dSYM, skipping"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -69,3 +67,44 @@ jobs:
           name: Conch-dSYM
           path: out/Conch-dSYM.zip
           retention-days: 90
+
+  build-macos:
+    name: Build macOS app (arm64)
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build macOS (unsigned Release)
+        run: |
+          set -o pipefail
+          xcodebuild -project Conch.xcodeproj -scheme Conch -configuration Release \
+            MARKETING_VERSION=0.1.${{ github.run_number }} CURRENT_PROJECT_VERSION=${{ github.run_number }} \
+            CONCH_COMMIT=${GITHUB_SHA::7} \
+            -derivedDataPath build/dd-macos \
+            -destination 'generic/platform=macOS' \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            -skipPackageUpdates -skipPackagePluginValidation -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee "$RUNNER_TEMP/conch-macos-build.log" | tail -40
+
+      - name: Show macOS compile errors
+        if: failure()
+        run: |
+          grep -E ": error:|BUILD FAILED" "$RUNNER_TEMP/conch-macos-build.log" | sed -E 's#^.*/Conch/Conch/##' | sort -u | head -40
+
+      - name: Package macOS app
+        run: |
+          set -euo pipefail
+          APP=build/dd-macos/Build/Products/Release/Conch.app
+          test -d "$APP"
+          rm -rf out-macos && mkdir -p out-macos
+          ditto -c -k --sequesterRsrc --keepParent "$APP" out-macos/Conch-macOS-arm64.zip
+          ls -lh out-macos/Conch-macOS-arm64.zip
+          shasum -a 256 out-macos/Conch-macOS-arm64.zip | cut -c1-16
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Conch-macOS-arm64
+          path: out-macos/Conch-macOS-arm64.zip
+          retention-days: 30

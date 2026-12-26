@@ -3,8 +3,8 @@ import SwiftUI
 struct AgentComposer: View {
     let conversation: AgentConversation
     @Binding var draft: String
+    @Binding var attachments: [Attachment]
     var focused: FocusState<Bool>.Binding
-    @State private var attachments: [Attachment] = []
     @State private var attachError: String?
     /// The project's files and folders for @ completion, loaded on the first @.
     @State private var fileEntries: [String]?
@@ -22,6 +22,8 @@ struct AgentComposer: View {
 
     private var placeholder: LocalizedStringKey {
         guard conversation.isRunning else { return "回复 \(conversation.kind.label)…，/ 命令，@ 引用文件" }
+        if conversation.kind == .agy { return "补充下一句，本轮结束后自动发送…" }
+        if !conversation.kind.acceptsMidTurnInput { return "本轮结束后发送，或点「立即插话」打断…" }
         return conversation.acceptsInput ? "补充或纠正，\(conversation.kind.label) 下一步就会看到…" : "这一轮结束后发送…"
     }
 
@@ -80,6 +82,35 @@ struct AgentComposer: View {
                 }
                 Divider()
             }
+            if !conversation.queuedFollowUps.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(conversation.queuedFollowUps) { item in
+                        QueuedFollowUpBar(
+                            item: item,
+                            isRunning: conversation.isRunning,
+                            isInterrupting: conversation.isInterruptingForFollowUp,
+                            onAction: {
+                                if conversation.isRunning {
+                                    conversation.interruptAndSendQueued()
+                                } else {
+                                    conversation.sendQueuedNow()
+                                }
+                            },
+                            onUnqueue: {
+                                guard let taken = conversation.unqueueFollowUp(item.id) else { return }
+                                if !taken.text.isEmpty {
+                                    draft = draft.isEmpty ? taken.text : taken.text + "\n" + draft
+                                }
+                                if !taken.attachments.isEmpty {
+                                    attachments = taken.attachments + attachments
+                                }
+                                focused.wrappedValue = true
+                            }
+                        )
+                    }
+                }
+                Divider()
+            }
             if !attachments.isEmpty {
                 PendingAttachments(attachments: $attachments)
             }
@@ -100,19 +131,31 @@ struct AgentComposer: View {
                     draft = suggestion
                     return .handled
                 }
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 AttachButton(attachments: $attachments, error: $attachError)
-                Button {
-                    if draft.isEmpty { draft = "/" }
-                    focused.wrappedValue = true
-                } label: {
-                    Image(systemName: "slash.circle")
-                        .font(.system(size: 18))
-                        .foregroundStyle(.secondary)
+                if conversation.kind.supportsModelPicker {
+                    Button { conversation.showingModelPicker = true } label: {
+                        HStack(spacing: 3) {
+                            Text(conversation.shortModelLabel)
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(Color.primary.opacity(0.07), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("选择模型与思考强度")
                 }
-                .buttonStyle(.plain)
-                .help("命令")
-                ModeMenu(conversation: conversation)
+                if conversation.kind == .freehand {
+                    FreehandTrustBadge()
+                } else {
+                    ModeMenu(conversation: conversation)
+                }
                 if draft.isEmpty, let suggestion = conversation.suggestion {
                     Button { draft = suggestion } label: {
                         Label("采用建议", systemImage: "arrow.turn.down.right")
@@ -126,10 +169,12 @@ struct AgentComposer: View {
                     .help("采用灰色的建议（Tab）")
                     .transition(.opacity)
                 }
-                Spacer()
-                if let usage = conversation.contextUsage, usage.limit > 0 {
-                    ContextRing(used: usage.used, limit: usage.limit)
-                }
+                Spacer(minLength: 4)
+                ContextRing(
+                    used: conversation.contextUsage?.used ?? 0,
+                    limit: conversation.effectiveContextLimit,
+                    conversation: conversation
+                )
                 DictationButton(text: $draft)
                 if conversation.isRunning {
                     Button { conversation.stop() } label: {
@@ -173,6 +218,7 @@ struct AgentComposer: View {
             }
         }
         .animation(.snappy(duration: 0.2), value: attachments)
+        .animation(.snappy(duration: 0.2), value: conversation.queuedFollowUps)
         .padding(.horizontal, 12)
         .padding(.bottom, 10)
         .padding(.top, 4)
@@ -438,6 +484,81 @@ private struct ModeMenu: View {
     }
 }
 
+/// Freehand has no per-command approvals: trust is per folder on the computer, and
+/// decides whether that folder's AGENTS.md and project skills are loaded.
+private struct FreehandTrustBadge: View {
+    var body: some View {
+        Menu {
+            Section {
+                Text("Freehand 不逐条审批命令。信任级别在电脑上按目录设置（trusted / untrusted），决定是否加载该目录的 AGENTS.md 和项目 skills。")
+            }
+            .conchCard()
+        } label: {
+            Label("信任", systemImage: "checkmark.shield")
+                .font(.caption.weight(.medium))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(Color.primary.opacity(0.07), in: Capsule())
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help("Freehand 按电脑目录信任")
+    }
+}
+
+private struct QueuedFollowUpBar: View {
+    let item: AgentConversation.QueuedFollowUp
+    let isRunning: Bool
+    let isInterrupting: Bool
+    let onAction: () -> Void
+    let onUnqueue: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button(action: onUnqueue) {
+                HStack(spacing: 6) {
+                    Image(systemName: "clock")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Text(summary)
+                        .font(.caption)
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("点按撤回并编辑")
+
+            if isInterrupting {
+                ProgressView().controlSize(.mini)
+            } else {
+                Button(action: onAction) {
+                    Text(isRunning ? "立即插话" : "发送")
+                        .font(.caption.weight(.medium))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.accentColor.opacity(0.14), in: Capsule())
+                        .foregroundStyle(.tint)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private var summary: String {
+        if !item.text.isEmpty, !item.attachments.isEmpty {
+            return "\(item.text)（\(item.attachments.count) 个附件）"
+        }
+        if !item.text.isEmpty { return item.text }
+        return String(localized: "\(item.attachments.count) 个附件")
+    }
+}
+
 // MARK: - Connection prompts
 
 
@@ -461,7 +582,7 @@ struct ModelPicker: View {
     private var hostID: UUID { conversation.target.hostID }
 
     private var options: [AgentModelOption] {
-        conversation.kind == .claude ? AgentModels.claude : hub.codexModels[hostID] ?? []
+        conversation.kind.driver.modelOptions(hub: hub, hostID: hostID)
     }
 
     private var recents: [String] {
@@ -469,16 +590,37 @@ struct ModelPicker: View {
     }
 
     private var defaultDetail: String {
-        if conversation.kind == .codex, let configured = hub.codexDefaultModel[hostID] {
-            return String(localized: "电脑上的设置：\(configured)")
+        let driver = conversation.kind.driver
+        if let configured = driver.defaultModel(hub: hub, hostID: hostID) {
+            let title = options.first(where: { $0.id == configured })?.title ?? configured
+            if let eff = driver.defaultEffort(hub: hub, hostID: hostID) {
+                return String(localized: "电脑上的设置：\(title) · \(AgentModels.effortLabel(eff))")
+            }
+            return String(localized: "电脑上的设置：\(title)")
         }
-        if let current = conversation.model { return String(localized: "当前：\(current)") }
+        if let current = conversation.model {
+            let shown = conversation.kind == .agy
+                ? AgentModels.shortLabel(model: current, effort: nil, kind: .agy, options: options)
+                : current
+            return String(localized: "当前：\(shown)")
+        }
         return String(localized: "用电脑上的设置")
     }
 
     private var efforts: [String] {
-        let supported = options.first { $0.id == model }?.efforts ?? []
-        return supported.isEmpty ? AgentModels.efforts(for: conversation.kind) : supported
+        if let selected = options.first(where: { $0.id == model }) {
+            if !selected.supportsEffort { return [] }
+            return selected.efforts.isEmpty ? AgentModels.efforts(for: conversation.kind) : selected.efforts
+        }
+        if conversation.kind == .agy, let id = model, AgentModels.splitAgyModelID(id).effort != nil {
+            // Custom full variant ID already encodes its thinking level (e.g. gemini-4-neon-high).
+            return []
+        }
+        return AgentModels.efforts(for: conversation.kind)
+    }
+
+    private var otherModelsFooter: LocalizedStringKey {
+        LocalizedStringKey(conversation.kind.driver.capabilities.customModelFooter)
     }
 
     var body: some View {
@@ -487,7 +629,10 @@ struct ModelPicker: View {
                 Section {
                     row(nil, title: String(localized: "默认"), detail: defaultDetail)
                     ForEach(options) { option in
-                        row(option.id, title: option.title, detail: option.title == option.id ? option.detail : "\(option.id) · \(option.detail)")
+                        let sub = option.title == option.id
+                            ? option.detail
+                            : (option.detail.isEmpty ? option.id : "\(option.id) · \(option.detail)")
+                        row(option.id, title: option.title, detail: sub)
                     }
                     if loading && options.isEmpty {
                         HStack(spacing: 8) {
@@ -496,7 +641,13 @@ struct ModelPicker: View {
                         }
                     }
                 } header: {
-                    Text("模型")
+                    HStack {
+                        Text("模型")
+                        if loading && !options.isEmpty {
+                            Spacer()
+                            ProgressView().controlSize(.mini)
+                        }
+                    }
                 }
                 .conchCard()
 
@@ -524,28 +675,32 @@ struct ModelPicker: View {
                 } header: {
                     Text("其他模型")
                 } footer: {
-                    Text(conversation.kind == .claude
-                         ? "也可以填完整的模型名，比如接入其他服务时用的名称。"
-                         : "填 ~/.codex/config.toml 里所用服务支持的任意模型名。")
+                    Text(otherModelsFooter)
                 }
                 .conchCard()
 
-                Section {
-                    Picker("思考强度", selection: $effort) {
-                        if conversation.kind == .codex, let configured = hub.codexDefaultEffort[hostID] {
-                            Text("默认（\(AgentModels.effortLabel(configured))）").tag(String?.none)
-                        } else {
-                            Text("默认").tag(String?.none)
+                if !efforts.isEmpty {
+                    Section {
+                        Picker("思考强度", selection: $effort) {
+                            if conversation.kind == .codex, let configured = hub.codexDefaultEffort[hostID] {
+                                Text("默认（\(AgentModels.effortLabel(configured))）").tag(String?.none)
+                            } else if conversation.kind == .agy, let configured = hub.cachedAgyDefaultEffort(hostID: hostID) {
+                                Text("默认（\(AgentModels.effortLabel(configured))）").tag(String?.none)
+                            } else if conversation.kind == .freehand, let configured = hub.freehandDefaultEffort[hostID] {
+                                Text("默认（\(AgentModels.effortLabel(configured))）").tag(String?.none)
+                            } else {
+                                Text("默认").tag(String?.none)
+                            }
+                            ForEach(efforts, id: \.self) { Text(AgentModels.effortLabel($0)).tag(String?.some($0)) }
                         }
-                        ForEach(efforts, id: \.self) { Text(AgentModels.effortLabel($0)).tag(String?.some($0)) }
+                        #if os(iOS)
+                        .pickerStyle(.navigationLink)
+                        #endif
+                    } footer: {
+                        Text("强度越高，想得越久、越仔细，也更慢、更费 token。")
                     }
-                    #if os(iOS)
-                    .pickerStyle(.navigationLink)
-                    #endif
-                } footer: {
-                    Text("强度越高，想得越久、越仔细，也更慢、更费 token。")
+                    .conchCard()
                 }
-                .conchCard()
             }
             .conchGroupedBackground()
             .formStyle(.grouped)
@@ -559,17 +714,23 @@ struct ModelPicker: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") {
-                        if model != conversation.modelOverride || effort != conversation.effortOverride {
-                            conversation.choose(model: model, effort: effort)
+                        let effectiveEffort = efforts.isEmpty ? nil : effort
+                        if model != conversation.modelOverride || effectiveEffort != conversation.effortOverride {
+                            conversation.choose(model: model, effort: effectiveEffort)
                         }
                         dismiss()
                     }
                 }
             }
+            .onChange(of: model) {
+                if let current = effort, !efforts.contains(current) {
+                    effort = nil
+                }
+            }
             .task {
-                guard conversation.kind == .codex else { return }
+                guard conversation.kind != .claude, conversation.kind.supportsModelPicker else { return }
                 loading = true
-                await hub.loadCodexModels(for: conversation)
+                await conversation.kind.driver.loadModels(for: conversation, hub: hub)
                 loading = false
             }
         }

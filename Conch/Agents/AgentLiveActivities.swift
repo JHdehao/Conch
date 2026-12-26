@@ -35,6 +35,7 @@ final class AgentLiveActivities {
             Task { @MainActor in
                 guard let self, let conversation else { return }
                 self.update(conversation)
+                WidgetSync.shared.agentsChanged()
                 self.watch(conversation)
             }
         }
@@ -102,7 +103,7 @@ final class AgentLiveActivities {
 
     // MARK: What to show
 
-    private static func state(of conversation: AgentConversation, startedAt: Date) -> AgentActivityAttributes.ContentState {
+    static func state(of conversation: AgentConversation, startedAt: Date) -> AgentActivityAttributes.ContentState {
         let phase: AgentActivityAttributes.Phase = conversation.isRunning ? .running
             : conversation.wasStoppedByUser ? .stopped
             : conversation.lastFailedPrompt != nil ? .failed
@@ -137,7 +138,9 @@ final class AgentLiveActivities {
                 return [tool.title, tool.subject].filter { !$0.isEmpty }.joined(separator: " · ")
             case .thinking:
                 if phase == .running { return String(localized: "思考中…") }
-            case .text(let text), .notice(let text, _), .summary(let text):
+            case .action(let title, _):
+                return title
+            case .text(let text), .notice(let text, _):
                 let line = text.split(whereSeparator: \.isNewline).first.map(String.init)?
                     .trimmingCharacters(in: .whitespaces) ?? ""
                 if !line.isEmpty { return String(line.prefix(120)) }

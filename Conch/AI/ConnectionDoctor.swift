@@ -118,13 +118,27 @@ enum ConnectionDoctor {
         var exitCode: Int
     }
 
+    /// A command still running when the wait ran out. Not a cancellation: the assistant
+    /// used to report it as "stopped by the user", and models then blamed an unanswered
+    /// confirmation that never existed.
+    struct CommandTimeout: LocalizedError {
+        let seconds: TimeInterval
+        var errorDescription: String? {
+            String(localized: "命令 \(Int(seconds)) 秒内没有结束，已停止等待（不是用户取消，命令可能还在服务器上运行）。耗时长的命令把 timeout 调大（最多 600 秒），或用 nohup 命令 > 日志 2>&1 & 放到后台，再查日志。")
+        }
+    }
+
     /// Runs one command over a fresh SSH connection using the saved credentials.
     static func run(_ target: ConnectionTarget, command: String, timeout: TimeInterval = 30) async throws -> CommandResult {
         let password = target.authMethod == .password ? Keychain.string(for: target.passwordAccount) : nil
         let prompts = TransportPrompts(confirmHostKey: { _, _ in false })
         let client = try await SSHConnector.connect(target: target, password: password, prompts: prompts).client
         defer { Task { try? await client.close() } }
-        return try await run(client: client, command: command, timeout: timeout)
+        do {
+            return try await run(client: client, command: command, timeout: timeout)
+        } catch is CancellationError where !Task.isCancelled {
+            throw CommandTimeout(seconds: timeout)
+        }
     }
 
     /// Output stops being collected after `limit` bytes.

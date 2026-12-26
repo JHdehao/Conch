@@ -37,7 +37,7 @@ struct HostEditor: View {
                 }
                 .conchCard()
 
-                Section("连接") {
+                Section {
                     TextField("主机", text: $hostname, prompt: Text("example.com 或 192.168.1.10"))
                         .autocorrectionDisabled()
                         #if os(iOS)
@@ -48,19 +48,50 @@ struct HostEditor: View {
                         #if os(iOS)
                         .keyboardType(.numberPad)
                         #endif
-                    TextField("用户名", text: $username, prompt: Text("root"))
-                        .autocorrectionDisabled()
-                        #if os(iOS)
-                        .textInputAutocapitalization(.never)
-                        .keyboardType(.asciiCapable)
-                        #endif
+                    if connectionProtocol.usesSSH || connectionProtocol == .vnc {
+                        TextField("用户名", text: $username, prompt: Text(connectionProtocol == .vnc ? String(localized: "可选") : "root"))
+                            .autocorrectionDisabled()
+                            #if os(iOS)
+                            .textInputAutocapitalization(.never)
+                            .keyboardType(.asciiCapable)
+                            #endif
+                    }
                     Picker("协议", selection: $connectionProtocol) {
                         ForEach(ConnectionProtocol.allCases) { Text($0.label).tag($0) }
                     }
                     .pickerStyle(.segmented)
+                    .onChange(of: connectionProtocol) { old, new in
+                        // Each kind's usual port, unless one was typed in.
+                        if new == .vnc, port == 22 { port = 5901 }
+                        if old == .vnc, new.usesSSH, port == 5901 { port = 22 }
+                    }
+                } header: {
+                    Text("连接")
+                } footer: {
+                    if connectionProtocol == .vnc {
+                        Text("远程屏幕：看和操作另一台设备的屏幕（如越狱 iPhone 上的 TrollVNC、Mac 的屏幕共享）。地址在 Tailnet 里时走内置 Tailscale，否则走系统网络。")
+                    }
                 }
                 .conchCard()
 
+                if connectionProtocol == .vnc {
+                    Section {
+                        SecureField("VNC 密码", text: $password, prompt: Text(hasSavedPassword ? String(localized: "已保存（留空则不修改）") : String(localized: "留空则连接时询问")))
+                        if hasSavedPassword {
+                            Button("清除已保存的密码", role: .destructive) {
+                                if let host { Keychain.delete(host.passwordAccount) }
+                                hasSavedPassword = false
+                            }
+                        }
+                    } header: {
+                        Text("认证")
+                    } footer: {
+                        Text("经典 VNC 密码只认前 8 位；服务器支持 RSA-AES（如 wayvnc、RealVNC、TigerVNC）时自动改用它，整个会话加密，用户名只在这时有用。密码只保存在本机的钥匙串中。")
+                    }
+                    .conchCard()
+                }
+
+                if connectionProtocol.usesSSH {
                 Section {
                     Picker("认证方式", selection: $authMethod) {
                         ForEach(AuthMethod.allCases) { Text($0.label).tag($0) }
@@ -130,6 +161,7 @@ struct HostEditor: View {
                     Text("开启后，每次连上都会进入同名 tmux 会话（没有就新建）。断线重连后回到原来的界面，正在运行的程序不会中断。服务器上需要装有 tmux。")
                 }
                 .conchCard()
+                }
 
                 if host != nil {
                     Section {
@@ -178,9 +210,9 @@ struct HostEditor: View {
 
     private var isValid: Bool {
         !hostname.trimmingCharacters(in: .whitespaces).isEmpty
-            && !username.trimmingCharacters(in: .whitespaces).isEmpty
             && (1...65535).contains(port)
-            && (authMethod == .password || keyID != nil)
+            && (connectionProtocol == .vnc
+                || (!username.trimmingCharacters(in: .whitespaces).isEmpty && (authMethod == .password || keyID != nil)))
     }
 
     private func load() {
@@ -214,6 +246,8 @@ struct HostEditor: View {
         target.group = group.trimmingCharacters(in: .whitespaces)
         target.tint = tint
         target.connectionProtocol = connectionProtocol
+        // VNC only has a password (kept in the same keychain item).
+        let authMethod = connectionProtocol == .vnc ? AuthMethod.password : authMethod
         target.authMethod = authMethod
         target.keyID = authMethod == .key ? keyID : nil
         target.moshServerCommand = moshServerCommand.trimmingCharacters(in: .whitespaces)

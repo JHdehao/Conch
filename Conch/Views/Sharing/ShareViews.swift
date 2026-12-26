@@ -1,6 +1,11 @@
 import SwiftData
 import SwiftUI
 import UniformTypeIdentifiers
+#if os(iOS)
+import UIKit
+#else
+import AppKit
+#endif
 
 extension UTType {
     /// A `.conch` file of shared servers (declared in Info.plist).
@@ -31,6 +36,22 @@ struct ShareSettingsView: View {
                 Button { choosingFile = true } label: { Label("从文件导入…", systemImage: "square.and.arrow.down") }
             } footer: {
                 Text("把服务器、密钥和密码发给另一台装有 Conch 的设备，全程端到端加密。不在同一个网络时，可以导出成文件，用隔空投送、微信或邮件发过去。")
+            }
+            .conchCard()
+
+            Section {
+                Button {
+                    #if os(iOS)
+                    UIPasteboard.general.string = ConchCLI.installCommand
+                    #else
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(ConchCLI.installCommand, forType: .string)
+                    #endif
+                } label: {
+                    Label("复制 conch 安装命令", systemImage: "terminal")
+                }
+            } footer: {
+                Text("粘贴到服务器的终端里执行。之后脚本和 agent 可以用 conch list / send / capture / wait 操作 Conch 留下的 tmux 会话。")
             }
             .conchCard()
 
@@ -216,7 +237,7 @@ struct HostPickerView: View {
                                 Image(systemName: selected.contains(host.id) ? "checkmark.circle.fill" : "circle")
                                     .font(.title3)
                                     .foregroundStyle(selected.contains(host.id) ? Color.accentColor : Color.secondary)
-                                HostIcon(tint: host.tint.color, size: 24)
+                                HostIcon(host: host, size: 24)
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(host.displayName)
                                     Text(host.subtitle).font(.caption.monospaced()).foregroundStyle(.secondary)

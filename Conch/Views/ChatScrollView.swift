@@ -15,6 +15,9 @@ struct ChatScrollView<Tail: Equatable, Identity: Equatable, Content: View>: View
     /// True while a turn is in progress. Sending starts one, which brings the view back
     /// to the bottom to follow the reply, wherever it had been scrolled.
     let busy: Bool
+    /// Search results: scrolls to a row on request. A new token is a new jump, even to
+    /// the same row (next match and the one before are often the same text).
+    var focus: ChatJump? = nil
     @ViewBuilder var content: Content
 
     @State private var position = ScrollPosition()
@@ -37,9 +40,12 @@ struct ChatScrollView<Tail: Equatable, Identity: Equatable, Content: View>: View
 
     struct Metrics: Equatable {
         var fromTop: CGFloat = 0
-        /// Negative while the list is pulled past its end.
+        /// Negative while the list is pulled past its end (or overshot after content shrinks).
         var fromBottom: CGFloat = 0
         var viewport: CGFloat = 1
+        var contentHeight: CGFloat = 0
+
+        var isScrollable: Bool { contentHeight > viewport + 1 }
     }
 
     var body: some View {
@@ -59,26 +65,32 @@ struct ChatScrollView<Tail: Equatable, Identity: Equatable, Content: View>: View
                     .allowsHitTesting(false)
             }
             .scrollPosition($position)
-            // Start at the end. Growth keeps the offset (the default), so text arriving
-            // while you read further up doesn't move what you're reading.
+            // With an exact-height VStack, native bottom anchoring starts at the exact bottom
+            // and keeps it anchored atomically across keyboard / composer / card resizes.
             .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(.bottom, for: .sizeChanges)
             .onScrollGeometryChange(for: Metrics.self) { geometry in
-                let offset = geometry.contentOffset.y + geometry.contentInsets.top
-                let visible = geometry.containerSize.height - geometry.contentInsets.top - geometry.contentInsets.bottom
-                return Metrics(fromTop: offset,
-                               fromBottom: geometry.contentSize.height - offset - visible,
-                               viewport: max(visible, 1))
+                // Use visibleRect directly so nav-bar top insets and keyboard/safe-area insets
+                // never skew offset arithmetic or push the scroll position past the real bottom.
+                let visible = max(geometry.visibleRect.height, 1)
+                let contentH = geometry.contentSize.height
+                let fromTop = max(geometry.visibleRect.minY, 0)
+                let fromBottom = contentH - geometry.visibleRect.maxY
+                return Metrics(fromTop: fromTop,
+                               fromBottom: fromBottom,
+                               viewport: visible,
+                               contentHeight: contentH)
             } action: { old, new in
                 metrics = new
-                // The keyboard (or the composer growing) changed the height: keep the
-                // bottom where it was, so the input bar pushes the messages up instead of
-                // covering the last ones. The default keeps the top, as for growth.
-                let change = old.viewport - new.viewport
-                if old.viewport > 1, abs(change) > 1, !userScrolling {
-                    if following {
-                        proxy.scrollTo(Self.bottomID, anchor: .bottom)
-                    } else {
-                        position.scrollTo(y: max(new.fromTop + change, 0))
+                if !userScrolling {
+                    // Content shrank (activity row collapsed, working indicator disappeared) leaving
+                    // visibleRect past the real end of content: snap back using edge anchors.
+                    if new.fromBottom < -1, new.fromTop > 1 {
+                        position.scrollTo(edge: new.isScrollable ? .bottom : .top)
+                    } else if following, new.isScrollable,
+                              old.contentHeight > 0, new.contentHeight > old.contentHeight + 1,
+                              new.fromBottom > 1 {
+                        position.scrollTo(edge: .bottom)
                     }
                 }
                 if new.fromBottom < 24 { unseen = false }
@@ -87,41 +99,44 @@ struct ChatScrollView<Tail: Equatable, Identity: Equatable, Content: View>: View
             }
             .onScrollPhaseChange { old, phase in
                 userScrolling = phase == .interacting || phase == .decelerating
-                // Whether to follow is decided where the user's scrolling stops. Not after
-                // our own animated scroll to the bottom: a streaming reply grows past it
-                // during the animation, which would read as "scrolled away" and stop following.
                 if phase == .idle, old == .interacting || old == .decelerating {
-                    following = metrics.fromBottom < 60
+                    following = !metrics.isScrollable || metrics.fromBottom < 60
                 }
             }
             .onChange(of: busy) {
                 guard busy else { return }
                 following = true
                 unseen = false
-                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+                if metrics.isScrollable || metrics.fromBottom > 1 {
+                    position.scrollTo(edge: .bottom)
+                }
             }
             .onChange(of: tail) {
                 if following {
-                    withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+                    if !metrics.isScrollable, metrics.fromBottom <= 1 {
+                        if metrics.fromTop > 1 { position.scrollTo(edge: .top) }
+                        return
+                    }
+                    // Single non-conflicting scroll source: edge anchor via ScrollPosition avoids
+                    // overlapping ScrollViewProxy animations colliding with size-change anchoring.
+                    position.scrollTo(edge: .bottom)
                 } else {
                     unseen = true
                 }
+            }
+            .onChange(of: focus) { _, jump in
+                guard let jump else { return }
+                following = false
+                unseen = false
+                withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(jump.id, anchor: .center) }
             }
             .onChange(of: identity) {
                 following = true
                 unseen = false
                 Task { await land(.bottom, proxy) }
             }
-            // Coming back to a conversation that's already loaded: `identity` doesn't
-            // change, but the new list at its initial bottom offset is the same lazy stack
-            // that stays blank until scrolled, so land (with its nudge) here too.
             .task {
                 await land(.bottom, proxy)
-                // Pushed onto a navigation stack, the list is laid out during the slide-in
-                // and a nudge made then can be lost with it (long Claude transcripts most
-                // often): one more once the transition has settled.
-                try? await Task.sleep(for: .milliseconds(450))
-                if following, !userScrolling { await nudge(.bottom, proxy) }
             }
             .overlay(alignment: .bottomTrailing) { jumpButtons(proxy) }
             .animation(.snappy(duration: 0.25), value: showsBottom)
@@ -179,28 +194,27 @@ struct ChatScrollView<Tail: Equatable, Identity: Equatable, Content: View>: View
     /// Puts the list exactly at one end. Rows near the landing spot get their real
     /// heights only once laid out, so check and go again until it holds.
     private func land(_ edge: Edge, _ proxy: ScrollViewProxy) async {
-        // A list that just appeared hasn't reported its geometry yet; nudging from the
-        // placeholder metrics would jump to the top instead.
+        // A list that just appeared hasn't reported its geometry yet; wait for real viewport.
         for _ in 0..<15 where metrics.viewport <= 1 {
             try? await Task.sleep(for: .milliseconds(30))
+        }
+        guard metrics.isScrollable else {
+            if metrics.fromTop > 1 { position.scrollTo(edge: .top) }
+            return
         }
         for _ in 0..<5 {
             proxy.scrollTo(edge == .top ? Self.topID : Self.bottomID, anchor: edge == .top ? .top : .bottom)
             try? await Task.sleep(for: .milliseconds(40))
+            if !metrics.isScrollable { return }
             let off = edge == .top ? metrics.fromTop : metrics.fromBottom
             if abs(off) < 2 { break }
         }
-        await nudge(edge, proxy)
-    }
-
-    /// After a long programmatic jump the lazy stack keeps the rows where its height
-    /// estimates put them, and shows nothing until the next scroll. A one-point
-    /// nudge and back is that scroll.
-    private func nudge(_ edge: Edge, _ proxy: ScrollViewProxy) async {
-        guard metrics.viewport > 1 else { return }
-        position.scrollTo(y: max(metrics.fromTop + (edge == .top ? 1 : -1), 0))
-        try? await Task.sleep(for: .milliseconds(30))
-        proxy.scrollTo(edge == .top ? Self.topID : Self.bottomID, anchor: edge == .top ? .top : .bottom)
+        if metrics.isScrollable {
+            let off = edge == .top ? metrics.fromTop : metrics.fromBottom
+            if abs(off) >= 2 {
+                position.scrollTo(edge: edge)
+            }
+        }
     }
 }
 
@@ -245,3 +259,9 @@ private struct JumpButton: View {
     }
 }
 
+
+/// A request to scroll the transcript to a row (in-conversation search).
+struct ChatJump: Equatable {
+    var id: String
+    var token: Int
+}

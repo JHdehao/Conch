@@ -1,5 +1,6 @@
 import Citadel
 import Foundation
+import Network
 import NIOCore
 import NIOSSH
 import os
@@ -21,10 +22,15 @@ enum SSHConnector {
         password: String?,
         prompts: TransportPrompts
     ) async throws -> SSHConnection {
+        // The one gate for everything that talks SSH (terminal, files, commands, status, AI 编程).
+        guard target.connectionProtocol.usesSSH else { throw TransportError.screenOnly }
+        if target.isLinux {
+            try await LinuxVM.shared.start()
+        }
         let auth: SSHAuthenticationMethod
         switch target.authMethod {
         case .password:
-            guard let password else { throw TransportError.missingPassword }
+            guard let password = target.isLinux ? (password ?? "") : password else { throw TransportError.missingPassword }
             auth = .passwordBased(username: target.username, password: password)
         case .key:
             guard let keyID = target.keyID else { throw KeyManager.KeyError.missingPrivateKey }
@@ -32,11 +38,18 @@ enum SSHConnector {
         }
 
         let validator = HostKeyValidator(host: target.hostname, port: target.port, prompts: prompts)
+        let hostKeyValidator: SSHHostKeyValidator = target.isLinux ? .acceptAnything() : .custom(validator)
         do {
             let client: SSHClient
             let channel: Channel?
             if await Tailscale.shared.routes(target.hostname) {
-                // A tailnet machine: dial through Conch's own Tailscale node.
+                // Prefer direct LAN or system-routed Tailscale (2-10ms) over embedded tsnet relay when reachable.
+                // Only attempt direct shortcuts when this host already has a trusted key in KnownHosts so a
+                // colliding IP on another Wi-Fi network can never trigger a bogus warning or connect to the wrong host.
+                if let directConnection = try await tryDirectShortcut(target: target, auth: auth, prompts: prompts) {
+                    return directConnection
+                }
+                // Fall back to Conch's own Tailscale node.
                 let tunnel = try await Tailscale.shared.channel(host: target.hostname, port: target.port)
                 do {
                     // connect(on:) edits the channel's pipeline synchronously, which NIO only
@@ -45,7 +58,7 @@ enum SSHConnector {
                         try await SSHClient.connect(
                             on: tunnel,
                             authenticationMethod: auth,
-                            hostKeyValidator: .custom(validator),
+                            hostKeyValidator: hostKeyValidator,
                             algorithms: .all
                         )
                     }
@@ -59,7 +72,7 @@ enum SSHConnector {
                     host: target.hostname,
                     port: target.port,
                     authenticationMethod: auth,
-                    hostKeyValidator: .custom(validator),
+                    hostKeyValidator: hostKeyValidator,
                     reconnect: .never,
                     algorithms: .all,
                     connectTimeout: .seconds(15)
@@ -72,6 +85,49 @@ enum SSHConnector {
             if let failure = validator.failure { throw failure }
             if case SSHClientError.allAuthenticationOptionsFailed = error { throw TransportError.authenticationFailed }
             throw error
+        }
+    }
+
+    /// Races LAN / mDNS / system-VPN direct TCP routes before using embedded tsnet.
+    /// Returns nil silently if no direct route responds or if the remote SSH host key doesn't match KnownHosts.
+    private static func tryDirectShortcut(
+        target: ConnectionTarget,
+        auth: SSHAuthenticationMethod,
+        prompts: TransportPrompts
+    ) async throws -> SSHConnection? {
+        guard !target.isLinux,
+              KnownHosts.all[KnownHosts.key(host: target.hostname, port: target.port)] != nil else {
+            return nil
+        }
+        let candidates = await Tailscale.shared.directCandidates(for: target.hostname)
+        guard let directHost = await DirectRoute.fastestHost(
+            lan: candidates.lan,
+            systemTailnet: candidates.systemTailnet,
+            port: target.port
+        ) else {
+            return nil
+        }
+        let strictValidator = HostKeyValidator(host: target.hostname, port: target.port, prompts: prompts, strictKnownOnly: true)
+        do {
+            let client = try await SSHClient.connect(
+                host: directHost,
+                port: target.port,
+                authenticationMethod: auth,
+                hostKeyValidator: .custom(strictValidator),
+                reconnect: .never,
+                algorithms: .all,
+                connectTimeout: .seconds(4)
+            )
+            keepAliveLog.info("direct SSH shortcut \(target.hostname, privacy: .public) → \(directHost, privacy: .public)")
+            let channel = underlyingChannel(of: client)
+            return SSHConnection(client: client, channel: channel)
+        } catch {
+            // Host key matched (it really is our server) but credentials failed: surface auth error immediately.
+            if case SSHClientError.allAuthenticationOptionsFailed = error, strictValidator.failure == nil {
+                throw TransportError.authenticationFailed
+            }
+            keepAliveLog.info("direct SSH shortcut \(directHost, privacy: .public) declined/failed; falling back to tsnet")
+            return nil
         }
     }
 
@@ -216,17 +272,136 @@ final class SSHKeepAlive: @unchecked Sendable {
     }
 }
 
+/// Remembers each remote host's real physical LAN IPv4 addresses (learned over SSH),
+/// so Conch can try a 2ms LAN shortcut on future connections instead of detouring through DERP relays.
+enum DirectRouteCache {
+    private static let key = "directRoute.lanAddresses"
+    private static let lock = NSLock()
+
+    static func addresses(for host: String) -> [String] {
+        let normalized = normalize(host)
+        guard !normalized.isEmpty else { return [] }
+        return lock.withLock {
+            let dict = UserDefaults.standard.dictionary(forKey: key) as? [String: [String]] ?? [:]
+            return dict[normalized] ?? []
+        }
+    }
+
+    static func record(host: String, aliases: [String] = [], addresses: [String]) {
+        let clean = addresses.filter { !$0.isEmpty }
+        guard !clean.isEmpty else { return }
+        let keys = ([host] + aliases).map(normalize).filter { !$0.isEmpty }
+        guard !keys.isEmpty else { return }
+        lock.withLock {
+            var dict = UserDefaults.standard.dictionary(forKey: key) as? [String: [String]] ?? [:]
+            for k in keys { dict[k] = clean }
+            UserDefaults.standard.set(dict, forKey: key)
+        }
+    }
+
+    private static func normalize(_ host: String) -> String {
+        host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ". \t\n"))
+    }
+}
+
+/// Fast parallel TCP prober for picking a local LAN or system-VPN shortcut before embedded tsnet.
+enum DirectRoute {
+    /// Races LAN candidates immediately and gives system-routed Tailnet IP a 150ms head-start delay
+    /// so same-LAN direct always wins, while cross-subnet system Tailscale still beats DERP.
+    static func fastestHost(lan: [String], systemTailnet: String?, port: Int) async -> String? {
+        guard !lan.isEmpty || systemTailnet != nil, let nwPort = NWEndpoint.Port(rawValue: UInt16(clamping: port)) else {
+            return nil
+        }
+        return await withTaskGroup(of: String?.self) { group in
+            for host in lan {
+                group.addTask {
+                    await probeTCP(host: host, port: nwPort, timeout: .milliseconds(650)) ? host : nil
+                }
+            }
+            if let tailnetIP = systemTailnet {
+                group.addTask {
+                    if !lan.isEmpty {
+                        try? await Task.sleep(for: .milliseconds(150))
+                        guard !Task.isCancelled else { return nil }
+                    }
+                    return await probeTCP(host: tailnetIP, port: nwPort, timeout: .milliseconds(550)) ? tailnetIP : nil
+                }
+            }
+            for await winner in group {
+                if let winner {
+                    group.cancelAll()
+                    return winner
+                }
+            }
+            return nil
+        }
+    }
+
+    private static func probeTCP(host: String, port: NWEndpoint.Port, timeout: Duration) async -> Bool {
+        let connection = NWConnection(host: NWEndpoint.Host(host), port: port, using: .tcp)
+        let queue = DispatchQueue(label: "com.tj.conch.directprobe")
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let once = ProbeOnce(continuation: continuation, connection: connection)
+                connection.stateUpdateHandler = { state in
+                    switch state {
+                    case .ready:
+                        once.finish(true)
+                    case .failed, .cancelled:
+                        once.finish(false)
+                    default:
+                        break
+                    }
+                }
+                connection.start(queue: queue)
+                queue.asyncAfter(deadline: .now() + .milliseconds(Int(timeout.components.seconds * 1000) + Int(timeout.components.attoseconds / 1_000_000_000_000_000))) {
+                    once.finish(false)
+                }
+            }
+        } onCancel: {
+            connection.cancel()
+        }
+    }
+
+    private final class ProbeOnce: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<Bool, Never>?
+        private let connection: NWConnection
+
+        init(continuation: CheckedContinuation<Bool, Never>, connection: NWConnection) {
+            self.continuation = continuation
+            self.connection = connection
+        }
+
+        func finish(_ ok: Bool) {
+            let cont: CheckedContinuation<Bool, Never>? = lock.withLock {
+                let c = continuation
+                continuation = nil
+                return c
+            }
+            guard let cont else { return }
+            connection.stateUpdateHandler = nil
+            connection.cancel()
+            cont.resume(returning: ok)
+        }
+    }
+}
+
 /// Checks the server's host key against `KnownHosts`, asking the user on first contact.
 final class HostKeyValidator: NIOSSHClientServerAuthenticationDelegate, @unchecked Sendable {
     let host: String
     let port: Int
     let prompts: TransportPrompts
+    /// When true (used by LAN shortcuts), only already-trusted matching keys succeed;
+    /// unknown or mismatched keys fail silently without prompting so caller falls back to Tailscale.
+    let strictKnownOnly: Bool
     private(set) var failure: TransportError?
 
-    init(host: String, port: Int, prompts: TransportPrompts) {
+    init(host: String, port: Int, prompts: TransportPrompts, strictKnownOnly: Bool = false) {
         self.host = host
         self.port = port
         self.prompts = prompts
+        self.strictKnownOnly = strictKnownOnly
     }
 
     func validateHostKey(hostKey: NIOSSHPublicKey, validationCompletePromise: EventLoopPromise<Void>) {
@@ -242,6 +417,12 @@ final class HostKeyValidator: NIOSSHClientServerAuthenticationDelegate, @uncheck
             failure = error
             validationCompletePromise.fail(error)
         case .unknown:
+            if strictKnownOnly {
+                let error = TransportError.hostKeyRejected
+                failure = error
+                validationCompletePromise.fail(error)
+                return
+            }
             let (host, port, prompts) = (host, port, prompts)
             Task {
                 if await prompts.confirmHostKey(fingerprint, keyType) {

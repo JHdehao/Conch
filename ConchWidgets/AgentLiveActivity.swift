@@ -6,6 +6,9 @@ import WidgetKit
 struct ConchWidgetBundle: WidgetBundle {
     var body: some Widget {
         AgentLiveActivity()
+        AgentsWidget()
+        ShortcutsWidget()
+        HostsWidget()
     }
 }
 
@@ -113,7 +116,7 @@ private struct LockScreenView: View {
 }
 
 /// Counts up while running; frozen at the total once the turn ends.
-private struct ElapsedTime: View {
+struct ElapsedTime: View {
     let state: AgentActivityAttributes.ContentState
 
     var body: some View {
@@ -125,7 +128,7 @@ private struct ElapsedTime: View {
     }
 }
 
-private struct PhaseIcon: View {
+struct PhaseIcon: View {
     let phase: AgentActivityAttributes.Phase
 
     var body: some View {

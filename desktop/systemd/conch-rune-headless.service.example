@@ -1,0 +1,14 @@
+[Unit]
+Description=Conch Rune Headless Orchestration & Room Daemon
+Documentation=https://github.com/JHdehao/Conch
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/conch-rune --headless
+Restart=on-failure
+RestartSec=3
+Environment=RUST_LOG=info
+
+[Install]
+WantedBy=default.target

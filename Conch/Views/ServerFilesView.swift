@@ -18,7 +18,7 @@ struct ServerFilesView: View {
                 ContentUnavailableView("还没有服务器", systemImage: "server.rack", description: Text("先在“服务器”里添加一台。"))
             } else {
                 Section {
-                    ForEach(hosts) { host in
+                    ForEach(hosts.filter(\.connectionProtocol.usesSSH)) { host in
                         NavigationLink {
                             RemoteBrowser(host: host)
                         } label: {

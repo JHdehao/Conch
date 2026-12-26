@@ -3,7 +3,10 @@ import SwiftUI
 
 /// Pick a computer, an agent and a project, then start or resume a conversation.
 struct AgentLauncherView: View {
+    @ObserveHotReload var hotReload  // 热重载：换入新代码后重算 body（HotReload.swift）
     @CurrentTheme private var theme
+    var initialHostID: UUID? = nil
+    var initialKind: AgentKind? = nil
     let onStarted: (AgentConversation) -> Void
     var onAddHost: () -> Void = {}
 
@@ -15,7 +18,9 @@ struct AgentLauncherView: View {
     @State private var probing = false
     @State private var probeError: String?
     @State private var loadingSessions = false
+    @State private var loadingRuns = false
     @State private var browsing = false
+    @State private var makingWorktree = false
 
     private let hub = AgentHub.shared
     private let reachability = HostReachability.shared
@@ -29,16 +34,24 @@ struct AgentLauncherView: View {
         return hub.cachedSessions(hostID: host.id, kind: kind)
     }
 
+    private var visibleActiveRuns: [ActiveRun] {
+        guard let host else { return [] }
+        let runs = hub.unattachedActiveRuns(for: host.id)
+        return project.isEmpty ? runs : runs.filter { matches($0.cwd, project) }
+    }
+
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
+            VStack(alignment: .leading, spacing: 24) {
                 header
                 hostSection
                 if let host {
                     agentSection
+                    if !visibleActiveRuns.isEmpty {
+                        activeRunSection(host, visible: visibleActiveRuns)
+                    }
                     if availability?.installed.contains(kind) == true {
                         projectSection(host)
-                        sessionSection(host)
                     }
                 }
             }
@@ -49,11 +62,24 @@ struct AgentLauncherView: View {
         .conchGroupedBackground()
         .agentConnectionPrompts(connection)
         .onAppear {
-            if hostID == nil { hostID = UUID(uuidString: lastHostID).flatMap { id in hosts.first { $0.id == id }?.id } }
+            if let presetKind = initialKind {
+                kind = presetKind
+            }
+            if hostID == nil {
+                if let preset = initialHostID, hosts.contains(where: { $0.id == preset }) {
+                    hostID = preset
+                } else {
+                    hostID = UUID(uuidString: lastHostID).flatMap { id in hosts.first { $0.id == id }?.id }
+                }
+            }
         }
         .task(id: hostID) { await probe() }
         .task(id: hosts.map(\.id)) { await reachability.refresh(hosts) }
-        .refreshable { await reachability.refresh(hosts, maxAge: 0) }
+        .refreshable {
+            await reachability.refresh(hosts, maxAge: 0)
+            await loadActiveRuns()
+        }
+        .task(id: "\(hostID?.uuidString ?? "")-runs") { await loadActiveRuns() }
         .task(id: "\(hostID?.uuidString ?? "")-\(kind.rawValue)-\(availability?.installed.contains(kind) == true)") { await loadSessions() }
         .sheet(isPresented: $browsing) {
             if let connection {
@@ -63,17 +89,28 @@ struct AgentLauncherView: View {
                 }
             }
         }
+        .sheet(isPresented: $makingWorktree) {
+            if let connection, let host {
+                AgentWorktreeSheet(connection: connection, base: project.isEmpty ? "~" : project) { path in
+                    project = path
+                    // A worktree exists to be worked in: open its conversation right away, so
+                    // the new workspace shows up in the list instead of only filling the path.
+                    onStarted(hub.start(host: host, kind: kind, cwd: path))
+                }
+            }
+        }
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .navigationTitle("新对话")
+        .hotReloadable()
     }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("远程 Claude Code / Codex")
+            Text("远程 AI 编程助手")
                 .font(.title2.weight(.bold))
-            Text("通过 SSH 在你的电脑上运行 Claude Code 或 Codex，像聊天一样指挥它写代码。电脑和手机不在同一个网络时，可以用 Tailscale 组网后连接。")
+            Text("选一台电脑、一个助手和项目目录，直接开始新对话。")
                 .font(.callout)
                 .foregroundStyle(.secondary)
         }
@@ -91,7 +128,7 @@ struct AgentLauncherView: View {
                 }
             } else {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 200), spacing: 10)], spacing: 10) {
-                    ForEach(hosts) { host in
+                    ForEach(hosts.filter(\.connectionProtocol.usesSSH)) { host in
                         HostChoice(host: host, isSelected: host.id == hostID, status: reachability.statuses[host.id],
                                    running: hub.conversations.filter { $0.target.hostID == host.id && $0.isRunning }.count) {
                             hostID = host.id
@@ -121,7 +158,7 @@ struct AgentLauncherView: View {
     private var agentSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             sectionTitle("2", String(localized: "选择助手"))
-            HStack(spacing: 10) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 10)], alignment: .leading, spacing: 10) {
                 ForEach(AgentKind.allCases) { option in
                     AgentChoice(kind: option, isSelected: option == kind, availability: availability, probing: probing) {
                         kind = option
@@ -188,6 +225,20 @@ struct AgentLauncherView: View {
                     }
                 }
             }
+            if !project.isEmpty {
+                // One task, one checkout: parallel agents stop tripping over each other.
+                Button { makingWorktree = true } label: {
+                    Label("新开 worktree", systemImage: "arrow.triangle.branch")
+                        .font(.callout)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(connection == nil)
+                // Worktrees made earlier for other tasks, so they can be picked up again.
+                AgentWorktreePanel(connection: hub.connection(for: host), base: project) { path in
+                    onStarted(hub.start(host: host, kind: kind, cwd: path))
+                }
+            }
             Button {
                 let conversation = hub.start(host: host, kind: kind, cwd: project.isEmpty ? "~" : project)
                 onStarted(conversation)
@@ -208,38 +259,41 @@ struct AgentLauncherView: View {
         return Array(list.prefix(12))
     }
 
-    // MARK: Sessions
+    // MARK: Runs another device started
 
-    private func sessionSection(_ host: Host) -> some View {
+    /// A run started on the other device (iPhone → iPad): joining it shows the same
+    /// conversation and both devices can send into it.
+    private func activeRunSection(_ host: Host, visible: [ActiveRun]) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                sectionTitle("", String(localized: "或继续之前的对话"))
+                sectionTitle("", String(localized: "接入其他设备正在运行的会话"))
                 Spacer()
-                if loadingSessions { ProgressView().controlSize(.small) }
-                Button { Task { await loadSessions() } } label: { Image(systemName: "arrow.clockwise") }
+                if loadingRuns { ProgressView().controlSize(.small) }
+                Button { Task { await loadActiveRuns() } } label: { Image(systemName: "arrow.clockwise") }
                     .buttonStyle(.borderless)
                     .help("刷新")
             }
-            let visible = project.isEmpty ? sessions : sessions.filter { matches($0.cwd, project) }
-            if visible.isEmpty, !loadingSessions {
-                Text(project.isEmpty ? String(localized: "这台电脑上还没有 \(kind.label) 的对话记录。") : String(localized: "这个目录下没有对话记录。"))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
             VStack(spacing: 0) {
-                ForEach(visible) { session in
+                ForEach(visible) { run in
                     Button {
-                        let conversation = hub.start(host: host, kind: session.kind, cwd: session.cwd.isEmpty ? "~" : session.cwd, resuming: session)
-                        onStarted(conversation)
+                        onStarted(hub.attach(host: host, run: run))
                     } label: {
-                        SessionRow(session: session)
+                        ActiveRunRow(run: run)
                     }
                     .buttonStyle(.plain)
-                    if session.id != visible.last?.id { Divider().padding(.leading, 12) }
+                    if run.id != visible.last?.id { Divider().padding(.leading, 12) }
                 }
             }
-            .background(theme.chrome.cardColor, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .conchCard()
         }
+    }
+
+    private func loadActiveRuns() async {
+        guard let connection, let host else { return }
+        loadingRuns = true
+        defer { loadingRuns = false }
+        let runs = (try? await connection.activeRuns()) ?? []
+        hub.recordActiveRuns(runs, forHostID: host.id)
     }
 
     private func matches(_ cwd: String, _ project: String) -> Bool {
@@ -402,16 +456,22 @@ private struct AgentChoice: View {
     }
 }
 
-private struct SessionRow: View {
-    let session: AgentSessionSummary
+private struct ActiveRunRow: View {
+    let run: ActiveRun
 
     var body: some View {
         HStack(spacing: 10) {
+            Image(systemName: "dot.radiowaves.left.and.right")
+                .foregroundStyle(.green)
             VStack(alignment: .leading, spacing: 3) {
-                Text(session.title).font(.callout).lineLimit(2)
+                Text(run.displayTitle).font(.callout).lineLimit(1)
                 HStack(spacing: 6) {
-                    Label((session.cwd as NSString).lastPathComponent, systemImage: "folder")
-                    Text(session.modified, format: .relative(presentation: .named))
+                    Label(run.kind.label, systemImage: run.kind.symbol)
+                    if !run.title.isEmpty {
+                        Text(run.projectName)
+                    }
+                    Text("运行中")
+                    Text(run.modified, format: .relative(presentation: .named))
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)

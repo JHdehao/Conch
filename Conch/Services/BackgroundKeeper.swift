@@ -124,10 +124,12 @@ final class BackgroundKeeper: NSObject, @preconcurrency CLLocationManagerDelegat
     }
 
     private var hasActiveConnections: Bool {
-        activeChecks.contains { $0() } || AgentHub.shared.conversations.contains(where: \.isRunning)
+        activeChecks.contains { $0() } || AgentHub.shared.hasActiveConnections
     }
 
-    private func evaluate() {
+    /// Re-checks at once (the timer also does every 5 s), so work started just before
+    /// leaving the app is covered: location updates can only start in the foreground.
+    func evaluate() {
         let minutes = BackgroundKeepSettings.minutes
         if let since = backgroundSince, minutes > 0, isActive,
            Date.now.timeIntervalSince(since) >= TimeInterval(minutes * 60) {

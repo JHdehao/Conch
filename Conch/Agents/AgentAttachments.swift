@@ -121,18 +121,35 @@ extension AgentConnection {
     /// Removes upload folders older than 30 days (only Conch's own date-named ones).
     static let pruneUploads = #"find "$HOME/.conch/uploads" -mindepth 1 -maxdepth 1 -type d -name '20*' -mtime +30 -exec rm -rf {} + 2>/dev/null; true"#
 
-    /// A local copy of a file on the remote machine (an attachment from history),
-    /// kept in Caches so opening it again is instant.
+    /// A local copy of a file on the remote machine (an attachment from history or inline media),
+    /// kept in Caches so opening it again is instant. Deduplicates concurrent downloads of the
+    /// same remote path and reconnects once if the SSH link dropped.
     func download(_ attachment: Attachment) async throws -> URL {
         guard let path = attachment.remotePath else { throw AttachmentError.unreadable(attachment.name) }
-        let folder = URL.cachesDirectory.appending(path: "AgentFiles/\(abs(path.hashValue))", directoryHint: .isDirectory)
-        let local = folder.appending(path: attachment.name)
+        let local = AgentFileCache.localURL(forRemotePath: path, name: attachment.name)
         if FileManager.default.fileExists(atPath: local.path) { return local }
-        let client = try await connectedClient()
-        let sftp = try await client.openSFTP()
-        defer { Task { try? await sftp.close() } }
-        _ = try await AgentToolbox.download(path, to: local, over: sftp)
-        return local
+        if let existing = activeDownloads[path] {
+            return try await existing.value
+        }
+        let task = Task<URL, Error> {
+            let client = try await self.connectedClient()
+            do {
+                let sftp = try await client.openSFTP()
+                defer { Task { try? await sftp.close() } }
+                _ = try await AgentToolbox.download(path, to: local, over: sftp)
+                return local
+            } catch where Self.isDead(client, error) {
+                self.drop(client)
+                let fresh = try await self.connectedClient()
+                let sftp = try await fresh.openSFTP()
+                defer { Task { try? await sftp.close() } }
+                _ = try await AgentToolbox.download(path, to: local, over: sftp)
+                return local
+            }
+        }
+        activeDownloads[path] = task
+        defer { activeDownloads.removeValue(forKey: path) }
+        return try await task.value
     }
 
     /// Writes one small file on the remote machine (absolute path).
@@ -154,4 +171,39 @@ extension AgentConnection {
         guard !home.isEmpty else { throw AttachmentError.unreadable("~") }
         return home
     }
+}
+
+/// Everything downloaded from a computer for the agent chats (Caches/AgentFiles),
+/// including clips played in the transcript.
+enum AgentFileCache {
+    static var folder: URL { URL.cachesDirectory.appending(path: "AgentFiles", directoryHint: .isDirectory) }
+
+    /// Stable cache location across app launches (unlike Swift's randomized `String.hashValue`).
+    static func localURL(forRemotePath path: String, name: String) -> URL {
+        var h: UInt64 = 0xcbf29ce484222325
+        for byte in path.utf8 {
+            h ^= UInt64(byte)
+            h &*= 0x100000001b3
+        }
+        return folder
+            .appending(path: String(h, radix: 16), directoryHint: .isDirectory)
+            .appending(path: AttachmentStore.safeName(name))
+    }
+
+    static func cachedURL(for attachment: Attachment) -> URL? {
+        guard let path = attachment.remotePath else { return nil }
+        let url = localURL(forRemotePath: path, name: attachment.name)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    static func size() -> Int64 {
+        guard let walker = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.fileSizeKey]) else { return 0 }
+        var total: Int64 = 0
+        for case let url as URL in walker {
+            total += Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        }
+        return total
+    }
+
+    static func clear() { try? FileManager.default.removeItem(at: folder) }
 }

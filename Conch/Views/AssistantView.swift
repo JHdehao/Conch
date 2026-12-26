@@ -4,10 +4,10 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct AssistantView: View {
-    let assistant: Assistant
+    @ObserveHotReload var hotReload  // 热重载：换入新代码后重算 body（HotReload.swift）
+    @Bindable var assistant: Assistant
+    var embedded = false
     @Query(sort: \Host.name) private var hosts: [Host]
-    @State private var draft = ""
-    @State private var attachments: [Attachment] = []
     @State private var attachError: String?
     @State private var showingSetup = false
     /// Bumped after saving settings; configuration lives outside SwiftUI's view of state.
@@ -15,6 +15,7 @@ struct AssistantView: View {
     @State private var showingHistory = false
     @State private var showingModelPicker = false
     @State private var showingMemory = false
+    @State private var visibleTailCount = 16
     @AppStorage(AssistantPermissionMode.key) private var permissionMode = AssistantPermissionMode.ask
     @FocusState private var inputFocused: Bool
     #if os(iOS)
@@ -22,61 +23,78 @@ struct AssistantView: View {
     #endif
 
     private let suggestions = [
+        String(localized: "建一个带 4 个螺栓孔的不锈钢法兰盘 3D 模型"),
         String(localized: "帮我添加一台服务器"),
         String(localized: "看看共享文件夹里收到了哪些文件，按类型整理一下"),
-        String(localized: "我连不上服务器了，帮我看看"),
         String(localized: "让 Claude Code 看看我项目里最近的改动"),
         String(localized: "查一下 Tailscale 最新版本更新了什么"),
-        String(localized: "用 Python 生成一份 100 以内的质数表，做成 CSV 给我"),
-        String(localized: "帮我连上 Tailscale 里的 NAS"),
         String(localized: "明早 8 点提醒我检查服务器备份"),
     ]
 
     var body: some View {
         VStack(spacing: 0) {
             header
-            Divider()
-            if !assistant.isConfigured || showingSetup {
+            Divider().opacity(0.5)
+            transcript
+            if let request = assistant.consentRequest {
+                ConsentCard(request: request) { granted in
+                    if let returned = assistant.resolveConsent(granted) {
+                        assistant.draft = returned.text
+                        assistant.draftAttachments = returned.attachments
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 8)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if let questions = assistant.pendingQuestions {
+                QuestionsCard(questions: questions) { answer in
+                    if case .answers(let answers) = answer { assistant.answerQuestions(answers) } else { assistant.answerQuestions(nil) }
+                }
+                .decisionCardStyle()
+                .padding(.horizontal, 12)
+                .padding(.bottom, 8)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if let request = assistant.pendingConfirmation {
+                ConfirmationCard(request: request) { assistant.resolveConfirmation($0) }
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 8)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            if assistant.isConfigured {
+                inputBar
+            }
+        }
+        .id(configVersion)
+        .animation(.snappy(duration: 0.25), value: assistant.pendingConfirmation?.id)
+        .animation(.snappy(duration: 0.25), value: assistant.pendingQuestions?.map(\.id))
+        .animation(.snappy(duration: 0.25), value: assistant.consentRequest)
+        .conchCanvas()
+        .sheet(isPresented: $showingSetup) {
+            NavigationStack {
                 ScrollView {
                     AISetupView {
                         showingSetup = false
                         configVersion += 1
                     }
                 }
-                .id(configVersion)
-            } else {
-                transcript
-                if let request = assistant.consentRequest {
-                    ConsentCard(request: request) { granted in
-                        if let returned = assistant.resolveConsent(granted) {
-                            draft = returned.text
-                            attachments = returned.attachments
+                .scrollDismissesKeyboard(.interactively)
+                .navigationTitle("AI 服务设置")
+                #if os(iOS)
+                .navigationBarTitleDisplayMode(.inline)
+                #endif
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("关闭") {
+                            showingSetup = false
+                            configVersion += 1
                         }
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 8)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                } else if let questions = assistant.pendingQuestions {
-                    QuestionsCard(questions: questions) { answer in
-                        if case .answers(let answers) = answer { assistant.answerQuestions(answers) } else { assistant.answerQuestions(nil) }
-                    }
-                    .decisionCardStyle()
-                    .padding(.horizontal, 12)
-                    .padding(.bottom, 8)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-                } else if let request = assistant.pendingConfirmation {
-                    ConfirmationCard(request: request) { assistant.resolveConfirmation($0) }
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, 8)
-                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
-                inputBar
             }
+            #if os(macOS)
+            .frame(width: 480, height: 600)
+            #endif
         }
-        .animation(.snappy(duration: 0.25), value: assistant.pendingConfirmation?.id)
-        .animation(.snappy(duration: 0.25), value: assistant.pendingQuestions?.map(\.id))
-        .animation(.snappy(duration: 0.25), value: assistant.consentRequest)
-        .conchCanvas()
         .sheet(isPresented: $showingHistory) {
             ChatHistoryView(assistant: assistant) { showingHistory = false }
         }
@@ -91,110 +109,179 @@ struct AssistantView: View {
             .frame(width: 480, height: 520)
             #endif
         }
+        .hotReloadable()
     }
 
     private var header: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "sparkles")
-                .foregroundStyle(.tint)
-            Text("Conch 助手")
-                .font(.headline)
-            Spacer()
-            Menu {
-                Picker("权限模式", selection: $permissionMode) {
-                    ForEach(AssistantPermissionMode.allCases) { mode in
-                        Label(mode.label, systemImage: mode.symbol).tag(mode)
-                    }
-                }
-                Section { Text(permissionMode.explanation) }
-                .conchCard()
+        HStack(spacing: 10) {
+            // Left: history drawer trigger (clean, thumb-friendly)
+            Button {
+                inputFocused = false
+                showingHistory = true
             } label: {
-                Label(permissionMode.label, systemImage: permissionMode.symbol)
-                    .font(.caption.weight(.medium))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(permissionMode == .bypass ? Color.red.opacity(0.15) : Color.primary.opacity(0.07), in: Capsule())
-                    .foregroundStyle(permissionMode == .bypass ? Color.red : Color.primary)
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 16, weight: .medium))
+                    .frame(width: 34, height: 34)
+                    .contentShape(Rectangle())
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-            .help("权限模式：\(permissionMode.explanation)")
-            Button { showingHistory = true } label: { Image(systemName: "clock.arrow.circlepath") }
-                .buttonStyle(.borderless)
-                .help("历史会话")
-                .disabled(assistant.savedChats.isEmpty)
-            if !assistant.items.isEmpty {
-                Button { assistant.clear() } label: { Image(systemName: "square.and.pencil") }
-                    .buttonStyle(.borderless)
+            .buttonStyle(.plain)
+            .foregroundStyle(assistant.savedChats.isEmpty ? .tertiary : .primary)
+            .disabled(assistant.savedChats.isEmpty)
+            .help("历史会话")
+
+            Spacer(minLength: 4)
+
+            // Center: model / gateway switcher pill (protagonist control)
+            Button {
+                inputFocused = false
+                if assistant.isConfigured {
+                    showingModelPicker = true
+                } else {
+                    showingSetup = true
+                }
+            } label: {
+                HStack(spacing: 5) {
+                    ConchLogo(size: 18)
+                    Text(assistant.isConfigured
+                         ? (AIProfiles.active?.displayName ?? String(localized: "Conch"))
+                         : String(localized: "连接 AI 服务"))
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Color.primary.opacity(0.06), in: Capsule())
+            }
+            .buttonStyle(.plain)
+
+            Spacer(minLength: 4)
+
+            // Right: new chat + overflow menu (permission mode, memory, service setup)
+            HStack(spacing: 2) {
+                if !assistant.items.isEmpty {
+                    Button {
+                        inputFocused = false
+                        assistant.clear()
+                    } label: {
+                        Image(systemName: "square.and.pencil")
+                            .font(.system(size: 16, weight: .medium))
+                            .frame(width: 34, height: 34)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                     .help("新对话")
+                }
+
+                Menu {
+                    Section("权限模式") {
+                        Picker("权限模式", selection: $permissionMode) {
+                            ForEach(AssistantPermissionMode.allCases) { mode in
+                                Label(mode.label, systemImage: mode.symbol).tag(mode)
+                            }
+                        }
+                    }
+                    Section {
+                        Button { showingSetup = true } label: {
+                            Label("AI 服务设置", systemImage: "slider.horizontal.3")
+                        }
+                        Button { showingMemory = true } label: {
+                            Label("助手记忆", systemImage: "brain")
+                        }
+                    }
+                } label: {
+                    Image(systemName: permissionMode == .bypass ? "exclamationmark.shield.fill" : "ellipsis.circle")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(permissionMode == .bypass ? Color.red : Color.primary)
+                        .frame(width: 34, height: 34)
+                        .contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("更多选项")
+
+                #if os(iOS)
+                if !embedded {
+                    Button("完成") { dismiss() }
+                        .buttonStyle(.borderless)
+                        .padding(.leading, 4)
+                }
+                #endif
             }
-            Button { showingSetup.toggle() } label: { Image(systemName: "slider.horizontal.3") }
-                .buttonStyle(.borderless)
-                .help("AI 服务设置")
-            #if os(iOS)
-            Button("完成") { dismiss() }
-                .buttonStyle(.borderless)
-            #endif
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
     }
 
     private var transcript: some View {
-        ChatScrollView(tail: TranscriptTail(count: assistant.items.count, last: assistant.items.last, working: assistant.isWorking),
-                       identity: assistant.chatID, busy: assistant.isWorking) {
-            LazyVStack(alignment: .leading, spacing: 12) {
-                if assistant.items.isEmpty {
-                    emptyState
-                }
-                ForEach(assistant.items) { item in
-                    ChatRow(item: item).id(item.id)
-                }
-                if assistant.isWorking, assistant.pendingConfirmation == nil, assistant.pendingQuestions == nil {
-                    ThinkingIndicator().id("thinking")
-                }
-            }
-            .padding(14)
-        }
-    }
-
-    /// What changes when the transcript grows (or its last row changes).
-    private struct TranscriptTail: Equatable {
-        var count: Int
-        var last: ChatItem?
-        var working: Bool
+        AssistantTranscriptView(
+            assistant: assistant,
+            visibleTailCount: $visibleTailCount,
+            emptyState: emptyState
+        )
     }
 
     private var emptyState: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("想做什么，直接告诉我。")
-                .font(.title3.weight(.semibold))
-            Text("我可以直接读、改、整理共享文件夹里的文件（Word、Excel、PPT、PDF 都行，在微信里“用其他应用打开”选 Conch 就能发给我）；帮你添加服务器、连接、排查连不上的原因、在服务器上执行命令；能联网查资料、操作网页，在手机上直接运行 JavaScript 做计算和数据处理，把编程任务交给电脑上的 Claude Code / Codex；还能设提醒、查日程、看设备状态。有改动的操作，都会先问你。")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(suggestions, id: \.self) { suggestion in
-                    Button {
-                        assistant.send(suggestion)
-                    } label: {
-                        Text(suggestion)
-                            .font(.callout)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .background(Color.accentColor.opacity(0.1), in: Capsule())
-                            .overlay { Capsule().strokeBorder(Color.accentColor.opacity(0.25), lineWidth: 0.5) }
-                    }
-                    .buttonStyle(.plain)
+        VStack(spacing: 20) {
+            Spacer(minLength: 28)
+            VStack(spacing: 10) {
+                ConchLogo(size: 56)
+                Text("有什么可以帮你？")
+                    .font(.title2.weight(.semibold))
+                Text(assistant.isConfigured
+                     ? String(localized: "文件整理 · 3D 建模 · 服务器运维 · 手机操控")
+                     : String(localized: "先连接一个大模型 API，即可开始对话"))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            .frame(maxWidth: .infinity)
+
+            if !assistant.isConfigured {
+                Button {
+                    showingSetup = true
+                } label: {
+                    Label("连接 AI 服务", systemImage: "sparkles")
+                        .font(.body.weight(.semibold))
+                        .frame(maxWidth: 240)
+                        .padding(.vertical, 6)
                 }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(suggestions, id: \.self) { suggestion in
+                        Button {
+                            assistant.send(suggestion)
+                        } label: {
+                            HStack {
+                                Text(suggestion)
+                                    .font(.callout)
+                                    .multilineTextAlignment(.leading)
+                                Spacer(minLength: 8)
+                                Image(systemName: "arrow.up.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 10)
+                            .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.top, 4)
             }
         }
-        .padding(.top, 8)
+        .padding(.horizontal, 4)
     }
 
     /// Commands matching what's typed after "/", until the first space.
     private var commandSuggestions: [AgentSlashCommand] {
-        guard draft.hasPrefix("/"), !draft.contains(" "), !draft.contains("\n") else { return [] }
-        let query = draft.dropFirst().lowercased()
+        guard assistant.draft.hasPrefix("/"), !assistant.draft.contains(" "), !assistant.draft.contains("\n") else { return [] }
+        let query = assistant.draft.dropFirst().lowercased()
         let all = AssistantCommands.all
         if query.isEmpty { return all }
         return all.filter { $0.name.hasPrefix(query) } + all.filter { !$0.name.hasPrefix(query) && $0.name.contains(query) }
@@ -202,9 +289,9 @@ struct AssistantView: View {
 
     /// An @ being typed at the end of the draft, with what follows it.
     private var mention: (start: String.Index, query: String)? {
-        guard let at = draft.lastIndex(of: "@") else { return nil }
-        if at != draft.startIndex, !draft[draft.index(before: at)].isWhitespace { return nil }
-        let query = draft[draft.index(after: at)...]
+        guard let at = assistant.draft.lastIndex(of: "@") else { return nil }
+        if at != assistant.draft.startIndex, !assistant.draft[assistant.draft.index(before: at)].isWhitespace { return nil }
+        let query = assistant.draft[assistant.draft.index(after: at)...]
         guard !query.contains(where: \.isWhitespace) else { return nil }
         return (at, String(query))
     }
@@ -226,7 +313,7 @@ struct AssistantView: View {
                 ServerSuggestions(hosts: serverSuggestions) { host in
                     // Names with spaces wouldn't survive as one @ token; the address always does.
                     let name = host.displayName.contains(where: \.isWhitespace) ? host.hostname : host.displayName
-                    draft.replaceSubrange(mention.start..., with: "@" + name + " ")
+                    assistant.draft.replaceSubrange(mention.start..., with: "@" + name + " ")
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
@@ -235,9 +322,9 @@ struct AssistantView: View {
             if !commandSuggestions.isEmpty {
                 CommandSuggestions(commands: commandSuggestions) { command in
                     if command.takesArguments {
-                        draft = "/\(command.name) "
+                        assistant.draft = "/\(command.name) "
                     } else {
-                        draft = ""
+                        assistant.draft = ""
                         run(command.name, arguments: "")
                     }
                 }
@@ -250,7 +337,7 @@ struct AssistantView: View {
     }
 
     private var canSend: Bool {
-        !draft.trimmingCharacters(in: .whitespaces).isEmpty || !attachments.isEmpty
+        !assistant.draft.trimmingCharacters(in: .whitespaces).isEmpty || !assistant.draftAttachments.isEmpty
     }
 
     private var inputRow: some View {
@@ -260,13 +347,13 @@ struct AssistantView: View {
                                  insertNow: assistant.isWorking ? { assistant.insertNow() } : nil) {
                     // Back into the input box, to edit or drop.
                     guard let taken = assistant.unqueue(message.id) else { return }
-                    draft = [taken.text, draft].filter { !$0.isEmpty }.joined(separator: "\n")
-                    attachments = taken.attachments + attachments
+                    assistant.draft = [taken.text, assistant.draft].filter { !$0.isEmpty }.joined(separator: "\n")
+                    assistant.draftAttachments = taken.attachments + assistant.draftAttachments
                     inputFocused = true
                 }
             }
-            if !attachments.isEmpty {
-                PendingAttachments(attachments: $attachments)
+            if !assistant.draftAttachments.isEmpty {
+                PendingAttachments(attachments: $assistant.draftAttachments)
                     .padding(.leading, 2)
             }
             if let attachError {
@@ -276,9 +363,9 @@ struct AssistantView: View {
                     .onTapGesture { self.attachError = nil }
             }
             HStack(alignment: .bottom, spacing: 8) {
-                AttachButton(attachments: $attachments, error: $attachError, size: 22)
+                AttachButton(attachments: $assistant.draftAttachments, error: $attachError, size: 22)
                     .padding(.bottom, 6)
-                TextField("让 Conch 帮你做点什么…，/ 命令，@ 服务器", text: $draft, axis: .vertical)
+                TextField("让 Conch 帮你做点什么…，/ 命令，@ 服务器", text: $assistant.draft, axis: .vertical)
                     .textFieldStyle(.plain)
                     .lineLimit(1...6)
                     .focused($inputFocused)
@@ -286,11 +373,14 @@ struct AssistantView: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                if let usage = assistant.contextUsage, usage.limit > 0 {
-                    ContextRing(used: usage.used, limit: usage.limit)
-                        .padding(.bottom, 1)
-                }
-                DictationButton(text: $draft, size: 20)
+                ContextRing(
+                    used: assistant.contextUsage?.used ?? 0,
+                    limit: assistant.contextUsage?.limit ?? 0,
+                    liveMetrics: assistant.liveMetrics,
+                    assistantTelemetry: assistant.currentTelemetry
+                )
+                    .padding(.bottom, 1)
+                DictationButton(text: $assistant.draft, size: 20)
                     .padding(.bottom, 3)
                 if assistant.isWorking {
                     Button { assistant.stop() } label: {
@@ -314,10 +404,16 @@ struct AssistantView: View {
             }
         }
         .padding(12)
-        .acceptsAttachmentDrops($attachments, failure: $attachError)
-        .animation(.snappy(duration: 0.2), value: attachments)
+        .acceptsAttachmentDrops($assistant.draftAttachments, failure: $attachError)
+        .animation(.snappy(duration: 0.2), value: assistant.draftAttachments)
         .animation(.snappy(duration: 0.2), value: assistant.queued)
-        .onAppear { inputFocused = true }
+        .onAppear {
+            #if os(macOS)
+            inputFocused = true
+            #else
+            if !embedded { inputFocused = true }
+            #endif
+        }
         .onChange(of: assistant.unsentQueue) { takeUnsent() }
         .onChange(of: assistant.incomingAttachments, initial: true) { takeIncoming() }
         .onChange(of: assistant.incomingError, initial: true) { takeIncoming() }
@@ -326,7 +422,7 @@ struct AssistantView: View {
     /// Files opened in Conch from another app land in the input box, ready for a question.
     private func takeIncoming() {
         guard !assistant.incomingAttachments.isEmpty || assistant.incomingError != nil else { return }
-        attachments += assistant.incomingAttachments.filter { new in !attachments.contains { $0.id == new.id } }
+        assistant.draftAttachments += assistant.incomingAttachments.filter { new in !assistant.draftAttachments.contains { $0.id == new.id } }
         if let error = assistant.incomingError { attachError = error }
         assistant.incomingAttachments = []
         assistant.incomingError = nil
@@ -338,15 +434,15 @@ struct AssistantView: View {
         let unsent = assistant.unsentQueue
         guard !unsent.isEmpty else { return }
         assistant.unsentQueue = []
-        draft = (unsent.map(\.text) + [draft]).filter { !$0.isEmpty }.joined(separator: "\n")
-        attachments = unsent.flatMap(\.attachments) + attachments
+        assistant.draft = (unsent.map(\.text) + [assistant.draft]).filter { !$0.isEmpty }.joined(separator: "\n")
+        assistant.draftAttachments = unsent.flatMap(\.attachments) + assistant.draftAttachments
     }
 
     private func submit() {
         guard canSend else { return }
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let files = attachments
-        draft = ""
+        let text = assistant.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let files = assistant.draftAttachments
+        assistant.draft = ""
         if files.isEmpty, text.hasPrefix("/") {
             let parts = text.dropFirst().split(separator: " ", maxSplits: 1)
             let name = parts.first.map(String.init)?.lowercased() ?? ""
@@ -355,7 +451,7 @@ struct AssistantView: View {
                 return
             }
         }
-        attachments = []
+        assistant.draftAttachments = []
         attachError = nil
         assistant.send(text, attachments: files)
         // Return submits and would drop focus; stay ready for the next message.
@@ -392,7 +488,7 @@ struct AssistantView: View {
         case "status":
             let config = AIConfiguration.load()
             assistant.note([
-                String(localized: "服务：\(config?.provider.label ?? String(localized: "未设置"))"),
+                String(localized: "服务：\(config.map { "\($0.name)（\($0.provider.label)）" } ?? String(localized: "未设置"))"),
                 String(localized: "模型：\(config?.model ?? "—")"),
                 String(localized: "权限模式：\(permissionMode.label)"),
                 String(localized: "记忆：\(MemoryStore.shared.entries.count) 条"),
@@ -486,7 +582,35 @@ private struct ChatRow: View {
                 }
             }
         case .assistant:
-            MarkdownText(text: item.text)
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(AgentMedia.segments(item.text).enumerated()), id: \.offset) { _, segment in
+                    switch segment {
+                    case .text(let body):
+                        MarkdownText(text: body)
+                    case .model3D(let model):
+                        if let path = model.remotePath {
+                            InlineModel3DCard(fileURL: URL(fileURLWithPath: path))
+                        }
+                    case .image(let image):
+                        if let path = image.remotePath {
+                            HandedFileRow(url: URL(fileURLWithPath: path))
+                        }
+                    case .video(let video):
+                        if let path = video.remotePath {
+                            HandedFileRow(url: URL(fileURLWithPath: path))
+                        }
+                    case .audio(let audio):
+                        if let path = audio.remotePath {
+                            HandedFileRow(url: URL(fileURLWithPath: path))
+                        }
+                    case .html(let htmlFile):
+                        if let path = htmlFile.remotePath {
+                            InlineHTMLCard(fileURL: URL(fileURLWithPath: path))
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         case .activity(let done, let failed):
             HStack(spacing: 6) {
                 if !done {
@@ -508,10 +632,76 @@ private struct ChatRow: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
         case .file:
-            HandedFileRow(url: item.fileURL)
+            if InlineModel3DCard.is3DFile(item.fileURL) {
+                InlineModel3DCard(fileURL: item.fileURL)
+            } else if InlineHTMLCard.isHTMLFile(item.fileURL) {
+                InlineHTMLCard(fileURL: item.fileURL)
+            } else {
+                HandedFileRow(url: item.fileURL)
+            }
+        case .thinking(let done):
+            ThinkingRow(item: item, done: done)
         }
     }
 
+}
+
+/// The model's thinking, like Claude Code's and Codex's: the text shows as it streams
+/// in, then folds into one line ("Thought for 12 s ›") that opens to all of it.
+private struct ThinkingRow: View {
+    let item: ChatItem
+    let done: Bool
+    @State private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                guard done else { return }
+                withAnimation(.easeOut(duration: 0.2)) { expanded.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "brain")
+                        .font(.system(size: 12))
+                    Text(title)
+                        .modifier(Shimmer(active: !done))
+                    if done { Chevron(expanded: expanded) }
+                }
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if !done {
+                // The latest lines, kept in view as more arrive; older ones fade out at the top.
+                Text(verbatim: String(item.text.suffix(2000)))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, maxHeight: 180, alignment: .bottomLeading)
+                    .clipped()
+                    .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.15)],
+                                         startPoint: .top, endPoint: .bottom))
+                    .padding(.leading, 10)
+                    .overlay(alignment: .leading) { Capsule().fill(.quaternary).frame(width: 2) }
+            } else if expanded {
+                Text(verbatim: item.text)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, 10)
+                    .overlay(alignment: .leading) { Capsule().fill(.quaternary).frame(width: 2) }
+            }
+        }
+    }
+
+    private var title: String {
+        if !done { return String(localized: "思考中…") }
+        if let seconds = item.seconds { return String(localized: "已思考 \(max(1, Int(seconds.rounded()))) 秒") }
+        return String(localized: "思考过程")
+    }
 }
 
 /// A message sent while the assistant works, waiting for the current step to finish.
@@ -628,7 +818,7 @@ private struct HandedFileRow: View {
         .padding(10)
         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .frame(maxWidth: 360, alignment: .leading)
-        .quickLookPreview($preview)
+        .conchQuickLook($preview)
     }
 }
 
@@ -757,7 +947,7 @@ private struct ConsentCard: View {
 enum AssistantCommands {
     static let all: [AgentSlashCommand] = [
         // Used most, so first.
-        AgentSlashCommand(name: "model", description: String(localized: "选择模型"), action: .local),
+        AgentSlashCommand(name: "model", description: String(localized: "切换服务配置或模型"), action: .local),
         AgentSlashCommand(name: "new", description: String(localized: "开始新对话"), action: .local),
         AgentSlashCommand(name: "clear", description: String(localized: "开始新对话（同 /new）"), action: .local),
         AgentSlashCommand(name: "history", description: String(localized: "打开历史会话"), action: .local),
@@ -782,9 +972,11 @@ private struct AssistantModelPicker: View {
     @State private var query = ""
 
     private let config = AIConfiguration.load()
+    private let profiles = AIProfiles.all
+    private let activeProfile = AIProfiles.active
     private var current: String { config?.model ?? "" }
     private var recents: [String] {
-        (UserDefaults.standard.stringArray(forKey: Assistant.recentModelsKey) ?? []).filter { $0 != current }
+        (activeProfile?.recentModels ?? []).filter { $0 != current }
     }
     private var filtered: [String] {
         query.isEmpty ? models : models.filter { $0.localizedCaseInsensitiveContains(query) }
@@ -793,6 +985,12 @@ private struct AssistantModelPicker: View {
     var body: some View {
         NavigationStack {
             List {
+                if profiles.count > 1, query.isEmpty {
+                    Section("服务配置") {
+                        ForEach(profiles) { profileRow($0) }
+                    }
+                    .conchCard()
+                }
                 if !current.isEmpty {
                     Section("当前") { row(current) }
                     .conchCard()
@@ -814,7 +1012,7 @@ private struct AssistantModelPicker: View {
                     }
                     ForEach(filtered.filter { $0 != current }, id: \.self) { row($0) }
                 } header: {
-                    Text(config.map { String(localized: "\($0.provider.label) 的模型") } ?? String(localized: "模型"))
+                    Text(config.map { String(localized: "\($0.name) 的模型") } ?? String(localized: "模型"))
                 }
                 .conchCard()
                 Section("其他模型") {
@@ -863,6 +1061,28 @@ private struct AssistantModelPicker: View {
                 Text(name).font(.body.monospaced())
                 Spacer()
                 if name == current {
+                    Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(.tint)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func profileRow(_ profile: AIProfile) -> some View {
+        Button {
+            if profile.id != activeProfile?.id { assistant.useProfile(profile) }
+            dismiss()
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: profile.displayName)
+                    Text(verbatim: profile.effectiveModel.isEmpty ? profile.provider.label : profile.effectiveModel)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if profile.id == activeProfile?.id {
                     Image(systemName: "checkmark").fontWeight(.semibold).foregroundStyle(.tint)
                 }
             }
@@ -929,5 +1149,57 @@ private struct ServerSuggestions: View {
         }
         .frame(maxHeight: 220)
         .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// 隔离助手聊天流：避免输入框编辑 `assistant.draft` 或附件时触发整条聊天流重绘，
+/// 同时保留精确非懒加载 `VStack` + 尾部窗口，确保底部锚定绝不跳空。
+private struct AssistantTranscriptView<EmptyState: View>: View {
+    let assistant: Assistant
+    @Binding var visibleTailCount: Int
+    let emptyState: EmptyState
+
+    private struct TranscriptTail: Equatable {
+        var count: Int
+        var last: ChatItem?
+        var working: Bool
+    }
+
+    var body: some View {
+        let allItems = assistant.items
+        let visibleItems = allItems.count <= visibleTailCount ? allItems : Array(allItems.suffix(visibleTailCount))
+        let hiddenCount = allItems.count - visibleItems.count
+        ChatScrollView(
+            tail: TranscriptTail(count: allItems.count, last: allItems.last, working: assistant.isWorking),
+            identity: assistant.chatID,
+            busy: assistant.isWorking
+        ) {
+            VStack(alignment: .leading, spacing: 12) {
+                if hiddenCount > 0 {
+                    Button {
+                        visibleTailCount += 24
+                    } label: {
+                        Label("显示更早的 \(hiddenCount) 条记录", systemImage: "clock.arrow.circlepath")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.plain)
+                }
+                if allItems.isEmpty {
+                    emptyState
+                }
+                ForEach(visibleItems) { item in
+                    ChatRow(item: item).id(item.id)
+                }
+                if assistant.isWorking, !assistant.isStreaming, assistant.pendingConfirmation == nil, assistant.pendingQuestions == nil {
+                    ThinkingIndicator().id("thinking")
+                }
+            }
+            .padding(14)
+        }
+        .onChange(of: assistant.chatID) { visibleTailCount = 16 }
+        .scrollDismissesKeyboard(.interactively)
     }
 }

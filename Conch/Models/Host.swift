@@ -19,6 +19,8 @@ enum AuthMethod: String, Codable, CaseIterable, Identifiable {
 enum ConnectionProtocol: String, Codable, CaseIterable, Identifiable {
     case ssh
     case mosh
+    /// Remote screen (RFB). Reuses hostname / port / keychain password; no SSH involved.
+    case vnc
 
     var id: String { rawValue }
 
@@ -26,8 +28,12 @@ enum ConnectionProtocol: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .ssh: "SSH"
         case .mosh: "Mosh"
+        case .vnc: "VNC"
         }
     }
+
+    /// SSH and Mosh both open a terminal over SSH; VNC does not.
+    var usesSSH: Bool { self != .vnc }
 }
 
 /// Tag colors: the muted hues of the Claude terminal themes (so a server's color

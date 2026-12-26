@@ -1,5 +1,6 @@
 import CFNetwork
 import Foundation
+import Network
 import NIOCore
 import NIOPosix
 import TailscaleC
@@ -30,6 +31,8 @@ final class Tailscale {
         var hostName: String
         var dnsName: String
         var addresses: [String]
+        /// Private LAN IPv4 addresses reported by Tailscale for this peer (filtered).
+        var lanAddresses: [String] = []
         var os: String
         var online: Bool
 
@@ -63,14 +66,61 @@ final class Tailscale {
     @ObservationIgnored private var poller: Task<Void, Never>?
     /// The node whose home relay has been pinned (see pinOwnRelay).
     @ObservationIgnored nonisolated(unsafe) private var pinnedNode: tailscale = 0
+    /// Watches the system's network path while the node runs, so a Wi-Fi change is
+    /// noticed without rebuilding the node.
+    @ObservationIgnored private var pathMonitor: NWPathMonitor?
+    @ObservationIgnored private var lastPath: NWPath?
+    @ObservationIgnored private var lastNudge = Date.distantPast
 
     private init() {}
 
     // MARK: Lifecycle
 
-    /// Starts the node if the user turned Tailscale on. Called at launch.
+    /// Starts the node if the user turned Tailscale on. Called at launch and whenever
+    /// the app comes back to the screen. A running node is left alone and only re-probes
+    /// the network it is on now (iOS never tells tsnet that Wi-Fi changed); only a
+    /// stopped or failed one is rebuilt, so the connection identity is reused.
     func startIfEnabled() {
-        if isEnabled, phase == .off { start() }
+        guard isEnabled else { return }
+        switch phase {
+        case .off, .failed: start()
+        case .running: noteNetworkChange()
+        default: break
+        }
+    }
+
+    /// Re-runs discovery on the live node instead of tearing it down: the identity
+    /// (and any direct path that still works) survives the network change.
+    func noteNetworkChange() {
+        guard phase == .running, node != 0 else { return }
+        let now = Date.now
+        guard now.timeIntervalSince(lastNudge) > 2 else { return }
+        lastNudge = now
+        let sd = node
+        Task {
+            _ = try? await localAPI(sd, method: "POST", path: "/localapi/v0/debug?action=force-netmap-update")
+            _ = try? await localAPI(sd, method: "POST", path: "/localapi/v0/debug?action=restun")
+        }
+    }
+
+    /// A path change (Wi-Fi ↔ cellular, a different router) nudges the running node.
+    private func startPathMonitor() {
+        guard pathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            Task { @MainActor in
+                guard let self else { return }
+                let previous = self.lastPath
+                self.lastPath = path
+                if let previous, previous.status == path.status,
+                   previous.availableInterfaces.map(\.name) == path.availableInterfaces.map(\.name) {
+                    return
+                }
+                self.noteNetworkChange()
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "com.tj.conch.netpath"))
+        pathMonitor = monitor
     }
 
     func setEnabled(_ enabled: Bool) {
@@ -131,6 +181,7 @@ final class Tailscale {
                     return
                 }
                 self.node = sd
+                self.startPathMonitor()
                 self.poll()
             }
         }
@@ -232,7 +283,8 @@ final class Tailscale {
         switch state {
         case "Running":
             phase = .running
-            if pinnedNode != node, UserDefaults.standard.bool(forKey: Self.preferOwnRelayKey) { pinOwnRelay(node) }
+            let preferOwn = UserDefaults.standard.object(forKey: Self.preferOwnRelayKey) as? Bool ?? true
+            if pinnedNode != node, preferOwn { pinOwnRelay(node) }
         case "NeedsLogin", "NeedsMachineAuth": phase = .needsLogin(authURL)
         case "Stopped", "NoState", "Starting": phase = authURL.map { .needsLogin($0) } ?? .starting
         default: break
@@ -251,10 +303,14 @@ final class Tailscale {
         }
         if case .object(let list)? = status["Peer"] {
             peers = list.values.map { peer in
-                Peer(
+                var rawEndpoints = peer["Addrs"]?.array?.compactMap(\.string) ?? []
+                if let cur = peer["CurAddr"]?.string, !cur.isEmpty { rawEndpoints.insert(cur, at: 0) }
+                let lan = Self.extractLANIPv4s(from: rawEndpoints)
+                return Peer(
                     hostName: peer["HostName"]?.string ?? "",
                     dnsName: peer["DNSName"]?.string.map { $0.hasSuffix(".") ? String($0.dropLast()) : $0 } ?? "",
                     addresses: peer["TailscaleIPs"]?.array?.compactMap(\.string) ?? [],
+                    lanAddresses: lan,
                     os: peer["OS"]?.string ?? "",
                     online: peer["Online"]?.bool ?? false
                 )
@@ -280,6 +336,55 @@ final class Tailscale {
         return peers.first { peer in
             peer.dnsName.lowercased() == host || peer.shortName.lowercased() == host || peer.addresses.contains(host)
         }
+    }
+
+    /// Direct-connection candidates to race before falling back to embedded tsnet:
+    /// 1) Cached LAN IPv4s learned from the host + Tailscale peer LAN endpoints + mDNS `<name>.local`
+    /// 2) System-routed Tailscale IP (`100.x`) when a system VPN/TUN (e.g. system Tailscale app or proxy rule) is active.
+    func directCandidates(for host: String) -> (lan: [String], systemTailnet: String?) {
+        let peer = matchingPeer(host)
+        var lan: [String] = []
+        func appendUnique(_ value: String) {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !lan.contains(trimmed) else { return }
+            lan.append(trimmed)
+        }
+        for key in [host, peer?.shortName, peer?.dnsName, peer?.ipv4].compactMap({ $0 }) {
+            for ip in DirectRouteCache.addresses(for: key) { appendUnique(ip) }
+        }
+        for ip in peer?.lanAddresses ?? [] { appendUnique(ip) }
+        if let short = peer?.shortName, !short.isEmpty, !short.contains(".") {
+            appendUnique("\(short).local")
+        }
+        let hasSystemVPN = !Self.activeVPNInterfaces().isEmpty
+        let tailnetIP: String? = {
+            guard hasSystemVPN else { return nil }
+            if let ip = peer?.ipv4 { return ip }
+            let parts = host.split(separator: ".").compactMap { Int($0) }
+            if parts.count == 4, parts[0] == 100, (64...127).contains(parts[1]) { return host }
+            return nil
+        }()
+        return (lan, tailnetIP)
+    }
+
+    /// Pulls private LAN IPv4 hosts out of Tailscale `"ip:port"` endpoint strings, skipping common VM/Docker bridges.
+    nonisolated static func extractLANIPv4s(from endpoints: [String]) -> [String] {
+        var result: [String] = []
+        for endpoint in endpoints {
+            guard !endpoint.hasPrefix("[") else { continue }
+            let ip = endpoint.split(separator: ":", maxSplits: 1).first.map(String.init) ?? endpoint
+            let octets = ip.split(separator: ".").compactMap { Int($0) }
+            guard octets.count == 4 else { continue }
+            let isPrivate = octets[0] == 10
+                || (octets[0] == 192 && octets[1] == 168)
+                || (octets[0] == 172 && (16...31).contains(octets[1]))
+            guard isPrivate else { continue }
+            // Skip typical local Docker/libvirt bridge gateways (172.17-31.0.1, 192.168.122.1).
+            if octets[0] == 172, (17...31).contains(octets[1]), octets[2] == 0, octets[3] == 1 { continue }
+            if octets[0] == 192, octets[1] == 168, octets[2] == 122, octets[3] == 1 { continue }
+            if !result.contains(ip) { result.append(ip) }
+        }
+        return result
     }
 
     nonisolated static func isTailnetAddress(_ host: String) -> Bool {
@@ -337,6 +442,29 @@ final class Tailscale {
     /// Ends a UDP flow from `dial(udp: true)` and closes its descriptor.
     nonisolated static func closeUDP(_ fd: Int32) {
         conch_tailscale_udp_close(fd)
+    }
+
+    /// Listens for TCP connections to `port` on this node. Poll the returned listener for
+    /// readability, take connections with `tailscale_accept`, and end it with `closeListener`.
+    /// (`tailscale_getremoteaddr` can't be trusted: it looks connections up by the descriptor
+    /// number on the Go side, which changes once the descriptor is passed over.)
+    func listen(port: Int) throws -> Int32 {
+        let sd = node
+        guard sd != 0, isRunning else {
+            throw DialError(errorDescription: String(localized: "内置 Tailscale 还没有连上。请在设置 › Tailscale 里查看状态。"))
+        }
+        var listener: tailscale_listener = -1
+        guard tailscale_listen(sd, "tcp", ":\(port)", &listener) == 0 else {
+            throw DialError(errorDescription: Self.errorMessage(sd))
+        }
+        return listener
+    }
+
+    /// Ends a listener from `listen(port:)`. Shut down first: on Darwin a plain close doesn't
+    /// wake the Go side's read on the other end, so it would keep the port.
+    nonisolated static func closeListener(_ fd: Int32) {
+        shutdown(fd, SHUT_RDWR)
+        close(fd)
     }
 
     /// The first line a server sends (an SSH banner), or nil if it stays quiet for 5 seconds.
@@ -413,6 +541,29 @@ final class Tailscale {
                 log.info("home relay pinned to region \(own)")
             }
         }
+    }
+
+    /// The node's SOCKS5 proxy onto the tailnet (user "tsnet", password `credential`),
+    /// for URLSession requests to tailnet hosts when no system VPN routes them.
+    func socksProxy() async throws -> (host: String, port: UInt16, credential: String) {
+        let sd = node
+        guard sd != 0, isRunning else { throw DialError(errorDescription: String(localized: "内置 Tailscale 没有运行")) }
+        let (address, credential): (String, String) = try await withCheckedThrowingContinuation { continuation in
+            queue.async {
+                var address = [CChar](repeating: 0, count: 64)
+                var proxy = [CChar](repeating: 0, count: 33)
+                var local = [CChar](repeating: 0, count: 33)
+                guard tailscale_loopback(sd, &address, address.count, &proxy, &local) == 0 else {
+                    continuation.resume(throwing: DialError(errorDescription: Self.errorMessage(sd)))
+                    return
+                }
+                continuation.resume(returning: (String(cString: address), String(cString: proxy)))
+            }
+        }
+        guard let colon = address.lastIndex(of: ":"), let port = UInt16(address[address.index(after: colon)...]) else {
+            throw DialError(errorDescription: "bad loopback address \(address)")
+        }
+        return (String(address[..<colon]), port, credential)
     }
 
     /// Calls the node's LocalAPI over its loopback listener.

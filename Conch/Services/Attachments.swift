@@ -29,6 +29,9 @@ struct Attachment: Identifiable, Hashable, Codable, Sendable {
     /// Word, PowerPoint or Excel, which the assistant reads and edits on the device.
     var isOfficeDocument: Bool { ["docx", "pptx", "xlsx"].contains((name as NSString).pathExtension.lowercased()) }
 
+    /// A movie or clip, shown inline with AVPlayer instead of QuickLook.
+    var isVideo: Bool { type.conforms(to: .movie) || type.conforms(to: .video) }
+
     var category: Category {
         if type.conforms(to: .image) { return .image }
         if type.conforms(to: .pdf) { return .pdf }

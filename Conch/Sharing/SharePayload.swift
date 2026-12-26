@@ -59,6 +59,14 @@ struct SharePayload: Codable, Sendable {
         var wireAPI: String?
         /// Keychain account → API key.
         var apiKeys: [String: String]
+        /// Every saved profile (newer versions); the fields above repeat the one in use for older ones.
+        var profiles: [ProfileRecord]?
+        var activeProfile: UUID?
+    }
+
+    struct ProfileRecord: Codable, Sendable {
+        var profile: AIProfile
+        var apiKey: String?
     }
 
     /// Built-in Tailscale's settings. The node's identity isn't shared: each device signs in itself.
@@ -113,14 +121,17 @@ struct SharePayload: Codable, Sendable {
         }
 
         if selection.includeAI {
-            let defaults = UserDefaults.standard
+            let profiles = AIProfiles.all
+            let active = AIProfiles.active
+            // For older versions: the profile in use, and a key for each provider (the active profile's first).
             var apiKeys: [String: String] = [:]
-            for provider in AIProvider.allCases {
-                if let key = Keychain.string(for: provider.keyAccount) { apiKeys[provider.keyAccount] = key }
+            for profile in ([active].compactMap { $0 } + profiles) where apiKeys[profile.provider.keyAccount] == nil {
+                if let key = Keychain.string(for: profile.keyAccount) { apiKeys[profile.provider.keyAccount] = key }
             }
-            payload.ai = AIRecord(provider: defaults.string(forKey: AIKey.provider), baseURL: defaults.string(forKey: AIKey.baseURL),
-                                  model: defaults.string(forKey: AIKey.model), wireAPI: defaults.string(forKey: AIKey.wireAPI),
-                                  apiKeys: apiKeys)
+            payload.ai = AIRecord(provider: active?.provider.rawValue, baseURL: active?.baseURL, model: active?.model,
+                                  wireAPI: active?.wireAPI.rawValue, apiKeys: apiKeys,
+                                  profiles: profiles.map { ProfileRecord(profile: $0, apiKey: Keychain.string(for: $0.keyAccount)) },
+                                  activeProfile: active?.id)
         }
 
         if selection.includeTailscale {
@@ -229,13 +240,28 @@ struct SharePayload: Codable, Sendable {
         }
 
         if let ai {
-            let defaults = UserDefaults.standard
-            for (key, value) in [(AIKey.provider, ai.provider), (AIKey.baseURL, ai.baseURL), (AIKey.model, ai.model), (AIKey.wireAPI, ai.wireAPI)] {
-                if let value { defaults.set(value, forKey: key) }
+            let incoming: [(AIProfile, String?)]
+            if let profiles = ai.profiles {
+                incoming = profiles.map { ($0.profile, $0.apiKey) }
+            } else {
+                // From an older version: its one configuration. A profile for the same
+                // service and model gets the key instead of a duplicate being added.
+                let local = AIProfiles.all
+                incoming = AIProfiles.legacyProfiles(provider: ai.provider, baseURL: ai.baseURL, model: ai.model,
+                                                     wireAPI: ai.wireAPI, keys: ai.apiKeys).map { profile, key -> (AIProfile, String?) in
+                    var profile = profile
+                    if let same = local.first(where: { $0.provider == profile.provider && $0.effectiveBaseURL == profile.effectiveBaseURL
+                        && $0.effectiveModel == profile.effectiveModel }) {
+                        profile = same
+                    }
+                    return (profile, key)
+                }
             }
-            for (account, key) in ai.apiKeys where AIProvider.allCases.contains(where: { $0.keyAccount == account }) {
-                try Keychain.set(key, for: account)
+            for (profile, key) in incoming {
+                AIProfiles.save(profile)
+                if let key, !key.isEmpty { try Keychain.set(key, for: profile.keyAccount) }
             }
+            if let active = ai.activeProfile ?? incoming.first?.0.id { AIProfiles.activeID = active }
             summary.aiApplied = true
         }
 

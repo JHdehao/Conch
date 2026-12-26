@@ -1,0 +1,22 @@
+[package]
+name = "conch-rune"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+hot = ["rune/hot"]
+
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "bfe082560ddb85ff2f2d602021baa255cdd8c4e7" }
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "bfe082560ddb85ff2f2d602021baa255cdd8c4e7" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.22"
+tokio = { version = "1", features = ["rt-multi-thread", "process", "io-util", "sync", "time", "macros", "net"] }
+trend = "1.1.0"
+trend-3d = "1.1.0"
+
+[profile.rune-hot]
+inherits = "dev"
+debug = 0
+incremental = true

@@ -5,6 +5,7 @@ import SwiftUI
 import AppKit
 #else
 import UIKit
+import UserNotifications
 #endif
 
 struct HostKeyPrompt: Identifiable {
@@ -47,12 +48,16 @@ final class TerminalSession: NSObject, Identifiable {
     private(set) var remoteTitle: String?
     /// Transient network status (e.g. Mosh waiting for the server), shown as a banner.
     private(set) var statusMessage: String?
+    /// OSC 7501 state the program in this pane reported, if any.
+    private(set) var programStatus: ProgramStatusSummary?
     var hostKeyPrompt: HostKeyPrompt?
     /// The voice-input card is open over this pane.
     var isDictating = false
 
     @ObservationIgnored let terminalView: TerminalView
     @ObservationIgnored private var transport: TerminalTransport?
+    /// Watches OSC 7501 reports in the output; the bytes still go to the terminal.
+    @ObservationIgnored private var programStatusTracker = ProgramStatusTracker()
     @ObservationIgnored private var runTask: Task<Void, Never>?
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
     /// Remembered for silent reconnects when the password was typed, not saved.
@@ -113,8 +118,13 @@ final class TerminalSession: NSObject, Identifiable {
 
     private func startConnection(password: String?) {
         reconnectTask?.cancel()
+        // A new link starts with no status; the program reports again when it runs.
+        programStatusTracker.reset()
+        programStatus = nil
         var password = password ?? sessionPassword
-        if target.authMethod == .password, password == nil {
+        if target.isLinux {
+            password = password ?? ""
+        } else if target.authMethod == .password, password == nil {
             password = Keychain.string(for: target.passwordAccount)
             if password == nil {
                 state = .needsPassword
@@ -141,8 +151,9 @@ final class TerminalSession: NSObject, Identifiable {
         })
 
         sessionPassword = password
+        // VNC hosts open a VNCSession (Workspace.open), never a terminal.
         let transport: TerminalTransport = switch target.connectionProtocol {
-        case .ssh: SSHTransport(target: target, password: password, prompts: prompts)
+        case .ssh, .vnc: SSHTransport(target: target, password: password, prompts: prompts)
         case .mosh: MoshTransport(target: target, password: password, prompts: prompts)
         }
         self.transport = transport
@@ -285,8 +296,47 @@ final class TerminalSession: NSObject, Identifiable {
         default:
             return
         }
+        #if os(iOS)
+        let previousStatus = programStatus
+        #endif
+        programStatusTracker.consume(data)
+        let reported = programStatusTracker.summary
+        if reported != programStatus { programStatus = reported }
+        #if os(iOS)
+        if let reported, reported != previousStatus { notifyProgramStatus(reported) }
+        #endif
         terminalView.feed(byteArray: ArraySlice(data))
     }
+
+    #if os(iOS)
+    /// A program reporting blocked/error/done while Conch is in the background is worth
+    /// a notification: that is the moment the user is waiting for. Foreground is left alone.
+    private func notifyProgramStatus(_ status: ProgramStatusSummary) {
+        guard status == .blocked || status == .error || status == .done else { return }
+        guard UIApplication.shared.applicationState != .active else { return }
+        let title = target.title
+        let message = programStatusTracker.records[""]?.message
+        Task {
+            let center = UNUserNotificationCenter.current()
+            guard await center.notificationSettings().authorizationStatus == .authorized else { return }
+            let content = UNMutableNotificationContent()
+            switch status {
+            case .blocked: content.title = String(localized: "「\(title)」在等你处理")
+            case .error: content.title = String(localized: "「\(title)」出错了")
+            case .done: content.title = String(localized: "「\(title)」完成了")
+            default: return
+            }
+            content.body = message ?? String(localized: "打开 Conch 查看")
+            content.sound = .default
+            let request = UNNotificationRequest(
+                identifier: "program-status-\(id.uuidString)",
+                content: content,
+                trigger: nil
+            )
+            try? await center.add(request)
+        }
+    }
+    #endif
 
     private func finish(_ finished: TerminalTransport, with newState: State = .closed, lost: Bool = false) {
         // Ignore late completions from a transport we've already replaced.

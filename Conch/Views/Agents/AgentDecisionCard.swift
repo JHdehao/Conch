@@ -14,7 +14,7 @@ struct AgentDecisionCard: View {
                     conversation.answer(decision, with: answer)
                 }
             case .approval(let approval):
-                ApprovalCard(kind: conversation.kind, approval: approval, canAllowForConversation: approval.toolName != nil || conversation.kind == .codex) { answer in
+                ApprovalCard(kind: conversation.kind, approval: approval, canAllowForConversation: approval.toolName != nil || conversation.kind == .codex || conversation.kind == .agy) { answer in
                     conversation.answer(decision, with: answer)
                 }
             }

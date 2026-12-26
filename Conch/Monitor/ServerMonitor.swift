@@ -37,6 +37,32 @@ final class ServerMonitor {
         let memory: Int64
     }
 
+    /// NVIDIA (nvidia-smi) or AMD (amdgpu sysfs) graphics card.
+    struct GPU: Identifiable {
+        let id: Int
+        let uuid: String
+        let name: String
+        /// 0...1
+        let utilization: Double
+        let memoryUsed: Int64
+        let memoryTotal: Int64
+        let temperature: Double?
+        let power: Double?
+        let powerLimit: Double?
+        /// 0...1
+        let fan: Double?
+        let clockMHz: Double?
+        var memoryFraction: Double { memoryTotal > 0 ? Double(memoryUsed) / Double(memoryTotal) : 0 }
+    }
+
+    struct GPUProcess: Identifiable {
+        var id: String { "\(gpu)-\(pid)" }
+        let gpu: Int
+        let pid: Int
+        let name: String
+        let memory: Int64
+    }
+
     /// Samples kept: 15 minutes at one every 2 seconds.
     static let historyLimit = 450
 
@@ -66,6 +92,10 @@ final class ServerMonitor {
     private(set) var writeRate: Double = 0
     private(set) var byCPU: [Process] = []
     private(set) var byMemory: [Process] = []
+
+    private(set) var gpus: [GPU] = []
+    private(set) var gpuProcesses: [GPUProcess] = []
+    private(set) var gpuHistory: [Int: [Sample]] = [:]
 
     private(set) var cpuHistory: [Sample] = []
     private(set) var receiveHistory: [Sample] = []
@@ -154,6 +184,14 @@ final class ServerMonitor {
           echo @@NET; tail -n +3 /proc/net/dev
           echo @@DISK; awk '$3 ~ /^(sd[a-z]+|vd[a-z]+|xvd[a-z]+|nvme[0-9]+n[0-9]+|mmcblk[0-9]+)$/ {print $3, $6, $10}' /proc/diskstats
           echo @@DF; df -P -k 2>/dev/null | tail -n +2
+          if command -v nvidia-smi >/dev/null 2>&1; then
+            echo @@GPU; nvidia-smi --query-gpu=index,uuid,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,power.limit,fan.speed,clocks.sm --format=csv,noheader,nounits 2>/dev/null
+            echo @@GPUP; nvidia-smi --query-compute-apps=gpu_uuid,pid,used_memory,process_name --format=csv,noheader,nounits 2>/dev/null
+          fi
+          echo @@AGPU
+          for d in /sys/class/drm/card[0-9]*/device; do
+            [ -r "$d/gpu_busy_percent" ] && echo "$(basename "$(dirname "$d")") $(cat "$d/gpu_busy_percent") $(cat "$d/mem_info_vram_used" 2>/dev/null || echo 0) $(cat "$d/mem_info_vram_total" 2>/dev/null || echo 0)"
+          done
           awk '{ match($0, /\)[^)]*$/); c = RSTART; o = index($0, "("); split(substr($0, c + 2), f, " ");
                  print $1, f[12] + f[13], f[22], substr($0, o + 1, c - o - 1) }' /proc/[0-9]*/stat 2>/dev/null > "$T.cur"
           [ -f "$T.prev" ] || : > "$T.prev"
@@ -219,6 +257,7 @@ final class ServerMonitor {
         readProcesses(frame, interval: interval)
 
         sampleID += 1
+        readGPUs(frame, at: now)
         append(&cpuHistory, cpu, at: now)
         append(&receiveHistory, receiveRate, at: now)
         append(&sendHistory, sendRate, at: now)
@@ -329,6 +368,43 @@ final class ServerMonitor {
             byDevice[device] = partition
         }
         return byDevice.values.sorted { ($0.mount == "/" ? "" : $0.mount) < ($1.mount == "/" ? "" : $1.mount) }
+    }
+
+    /// nvidia-smi CSV (`index, uuid, name, util %, mem MiB used, total, °C, W, W limit, fan %, MHz`;
+    /// "[N/A]" where a card doesn't report it) and amdgpu sysfs lines (`card busy% used total`).
+    /// Compute apps put the full command line last because it can contain commas.
+    private func readGPUs(_ frame: [String: [String]], at now: Date) {
+        var list: [GPU] = []
+        for line in frame["GPU"] ?? [] {
+            let f = line.split(separator: ",", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
+            guard f.count >= 11, let index = Int(f[0]) else { continue }
+            let mib = 1_048_576.0
+            list.append(GPU(id: index, uuid: f[1], name: f[2], utilization: (Double(f[3]) ?? 0) / 100,
+                            memoryUsed: Int64((Double(f[4]) ?? 0) * mib), memoryTotal: Int64((Double(f[5]) ?? 0) * mib),
+                            temperature: Double(f[6]), power: Double(f[7]), powerLimit: Double(f[8]),
+                            fan: Double(f[9]).map { $0 / 100 }, clockMHz: Double(f[10])))
+        }
+        for line in frame["AGPU"] ?? [] {
+            let f = line.split(separator: " ")
+            guard f.count == 4, let busy = Double(f[1]) else { continue }
+            let card = String(f[0])
+            let number = Int(card.drop { !$0.isNumber }) ?? list.count
+            list.append(GPU(id: 100 + number, uuid: card, name: "AMD GPU (\(card))", utilization: busy / 100,
+                            memoryUsed: Int64(f[2]) ?? 0, memoryTotal: Int64(f[3]) ?? 0,
+                            temperature: nil, power: nil, powerLimit: nil, fan: nil, clockMHz: nil))
+        }
+        gpus = list
+        let indexByUUID = Dictionary(list.map { ($0.uuid, $0.id) }, uniquingKeysWith: { first, _ in first })
+        gpuProcesses = (frame["GPUP"] ?? []).compactMap { line -> GPUProcess? in
+            let f = line.split(separator: ",", maxSplits: 3).map { $0.trimmingCharacters(in: .whitespaces) }
+            guard f.count == 4, let pid = Int(f[1]) else { return nil }
+            let executable = f[3].split(separator: " ").first.map(String.init) ?? f[3]
+            let name = executable.split(separator: "/").last.map(String.init) ?? executable
+            return GPUProcess(gpu: indexByUUID[f[0]] ?? 0, pid: pid, name: name.isEmpty ? f[3] : name,
+                              memory: Int64((Double(f[2]) ?? 0) * 1_048_576))
+        }
+        .sorted { $0.memory > $1.memory }
+        for gpu in list { append(&gpuHistory[gpu.id, default: []], gpu.utilization, at: now) }
     }
 
     /// `delta-ticks pid ticks rss-pages name` lines, top by CPU and top by memory.

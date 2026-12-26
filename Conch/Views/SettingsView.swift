@@ -2,6 +2,8 @@ import SwiftData
 import SwiftUI
 
 struct SettingsView: View {
+    @ObserveHotReload var hotReload  // 热重载：换入新代码后重算 body（HotReload.swift）
+    var embedded = false
     #if os(iOS)
     @Environment(\.dismiss) private var dismiss
     @Query private var hosts: [Host]
@@ -41,6 +43,7 @@ struct SettingsView: View {
                 .tabItem { Label("助手记忆", systemImage: "brain") }
         }
         .frame(width: 620, height: 560)
+        .hotReloadable()
         #else
         Form {
             Section {
@@ -52,6 +55,15 @@ struct SettingsView: View {
                     }
                 }
                 NavigationLink { SharedFolderView() } label: { Label("共享文件夹", systemImage: "folder") }
+                NavigationLink { LinuxSettingsView() } label: {
+                    LabeledContent {
+                        if LinuxVM.shared.isRunning {
+                            Text("运行中")
+                        }
+                    } label: {
+                        Label("Linux", systemImage: "terminal")
+                    }
+                }
                 NavigationLink { TailscaleSettingsView() } label: { Label { Text("Tailscale") } icon: { ConchGlyph.tailscale() } }
             }
             .conchCard()
@@ -67,6 +79,7 @@ struct SettingsView: View {
             Section {
                 NavigationLink { ScrollView { AISetupView() }.conchGroupedBackground().navigationTitle("AI 助手") } label: { Label("AI 助手", systemImage: "sparkles") }
                 NavigationLink { MemoryView() } label: { Label("助手记忆", systemImage: "brain") }
+                NavigationLink { AgentCacheView() } label: { Label("视频与文件缓存", systemImage: "trash") }
             } footer: {
                 Text(verbatim: "Conch \(Self.versionLabel)")
                     .textSelection(.enabled)
@@ -78,8 +91,11 @@ struct SettingsView: View {
         .conchGroupedBackground()
         .navigationTitle("设置")
         .toolbar {
-            ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+            if !embedded {
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+            }
         }
+        .hotReloadable()
         #endif
     }
 }

@@ -7,7 +7,7 @@ struct TailscaleSettingsView: View {
     @AppStorage(Tailscale.enabledKey) private var enabled = false
     @AppStorage(Tailscale.hostnameKey) private var hostname = ""
     @AppStorage(Tailscale.controlURLKey) private var controlURL = ""
-    @AppStorage(Tailscale.preferOwnRelayKey) private var preferOwnRelay = false
+    @AppStorage(Tailscale.preferOwnRelayKey) private var preferOwnRelay = true
     @State private var authKey = Keychain.string(for: Tailscale.authKeyAccount) ?? ""
     @State private var editingAdvanced = false
     @State private var confirmingLogout = false

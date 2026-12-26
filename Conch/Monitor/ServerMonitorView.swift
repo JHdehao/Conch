@@ -1,6 +1,14 @@
 import Charts
 import SwiftUI
 
+/// Status pages opened from a server list (no terminal needed); `ContentView` presents them.
+@Observable
+@MainActor
+final class MonitorPresenter {
+    static let shared = MonitorPresenter()
+    var request: MonitorRequest?
+}
+
 /// Identifies one opening of the status page (for `.sheet(item:)`).
 struct MonitorRequest: Identifiable {
     let id = UUID()
@@ -109,6 +117,7 @@ struct ServerMonitorView: View {
             .pickerStyle(.segmented)
             .labelsHidden()
             cpuCard
+            if !monitor.gpus.isEmpty { gpuCard }
             networkCard
             processCard
             if !monitor.partitions.isEmpty { partitionCard }
@@ -198,6 +207,77 @@ struct ServerMonitorView: View {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: min(monitor.coreUsage.count, 8)), spacing: 6) {
                     ForEach(Array(monitor.coreUsage.enumerated()), id: \.offset) { _, value in
                         CoreBar(fraction: value, color: tint(value), track: theme.chrome.groupedColor)
+                    }
+                }
+            }
+        }
+    }
+
+    private var gpuCard: some View {
+        Card {
+            HStack(alignment: .firstTextBaseline) {
+                Text(verbatim: "GPU").font(.subheadline.weight(.semibold))
+                Spacer()
+                if monitor.gpus.count > 1 {
+                    Text("\(monitor.gpus.count) 块").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            ForEach(monitor.gpus) { gpu in
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(verbatim: gpu.name).font(.subheadline.weight(.medium)).lineLimit(1)
+                        Spacer()
+                        Text(verbatim: Self.percent(gpu.utilization))
+                            .font(.title3.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(tint(gpu.utilization))
+                            .contentTransition(.numericText())
+                    }
+                    Chart(recent(monitor.gpuHistory[gpu.id] ?? [])) { sample in
+                        AreaMark(x: .value("时间", sample.date), y: .value("GPU", sample.value))
+                            .foregroundStyle(tint(gpu.utilization).opacity(0.18))
+                        LineMark(x: .value("时间", sample.date), y: .value("GPU", sample.value))
+                            .foregroundStyle(tint(gpu.utilization))
+                            .lineStyle(StrokeStyle(lineWidth: 2, lineJoin: .round))
+                    }
+                    .chartYScale(domain: 0...1)
+                    .chartXScale(domain: Date.now.addingTimeInterval(-Double(range.rawValue))...Date.now)
+                    .chartXAxis(.hidden)
+                    .chartYAxis {
+                        AxisMarks(values: [0.5]) { _ in
+                            AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [2, 4]))
+                        }
+                    }
+                    .frame(height: 70)
+                    if gpu.memoryTotal > 0 {
+                        HStack {
+                            Text("显存").font(.caption).foregroundStyle(.secondary)
+                            Spacer()
+                            Text(verbatim: "\(Self.bytes(gpu.memoryUsed)) / \(Self.bytes(gpu.memoryTotal))")
+                                .font(.caption.monospacedDigit())
+                        }
+                        ProgressBar(fraction: gpu.memoryFraction, color: tint(gpu.memoryFraction), track: theme.chrome.groupedColor)
+                    }
+                    let facts: [String] = Self.gpuFacts(gpu)
+                    if !facts.isEmpty {
+                        Text(verbatim: facts.joined(separator: " · "))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if gpu.id != monitor.gpus.last?.id { Divider() }
+            }
+            if !monitor.gpuProcesses.isEmpty {
+                Divider()
+                Text("占用显存的进程").font(.caption).foregroundStyle(.secondary)
+                ForEach(monitor.gpuProcesses.prefix(8)) { process in
+                    HStack(spacing: 8) {
+                        Text(verbatim: process.name).font(.subheadline).lineLimit(1)
+                        Text(verbatim: "PID \(process.pid)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                        if monitor.gpus.count > 1 {
+                            Text(verbatim: "GPU \(process.gpu)").font(.caption2).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text(verbatim: Self.bytes(process.memory)).font(.subheadline.monospacedDigit())
                     }
                 }
             }
@@ -323,6 +403,19 @@ struct ServerMonitorView: View {
     }
 
     private func ansi(_ index: Int) -> Color { TerminalTheme.color(theme.ansi[index]) }
+
+    /// Temperature, power, fan and clock, whichever the card reports.
+    static func gpuFacts(_ gpu: ServerMonitor.GPU) -> [String] {
+        var facts: [String] = []
+        if let temperature = gpu.temperature { facts.append(String(localized: "温度 \(Int(temperature.rounded()))°C")) }
+        if let watts = gpu.power {
+            let text = gpu.powerLimit.map { String(format: "%.0f / %.0f W", watts, $0) } ?? String(format: "%.0f W", watts)
+            facts.append(String(localized: "功耗 \(text)"))
+        }
+        if let fan = gpu.fan { facts.append(String(localized: "风扇 \(percent(fan))")) }
+        if let clock = gpu.clockMHz { facts.append(String(localized: "核心 \(Int(clock)) MHz")) }
+        return facts
+    }
 
     static func percent(_ fraction: Double) -> String {
         fraction.formatted(.percent.precision(.fractionLength(0)))

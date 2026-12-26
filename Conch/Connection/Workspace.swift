@@ -7,35 +7,57 @@ enum SplitAxis {
     case vertical // panes stacked
 }
 
-/// A tab holds either a browser page or one or more terminal panes (more than
-/// one means it's split).
+/// A tab holds a browser page, a remote screen (VNC), or one or more terminal panes
+/// (more than one means it's split).
 @MainActor
 @Observable
 final class WorkspaceTab: Identifiable {
     let id = UUID()
     var panes: [TerminalSession]
     let browser: BrowserPage?
+    let vnc: VNCSession?
     var axis: SplitAxis = .horizontal
     var focusedPaneID: UUID
 
     init(session: TerminalSession) {
         panes = [session]
         browser = nil
+        vnc = nil
         focusedPaneID = session.id
     }
 
     init(browser: BrowserPage) {
         panes = []
         self.browser = browser
+        vnc = nil
         focusedPaneID = browser.id
     }
+
+    init(vnc: VNCSession) {
+        panes = []
+        browser = nil
+        self.vnc = vnc
+        focusedPaneID = vnc.id
+    }
+
+    /// Terminal panes (not a browser page or a remote screen).
+    var isTerminal: Bool { browser == nil && vnc == nil }
+
+    /// The server this tab shows, if any.
+    var hostID: UUID? { focusedPane?.target.hostID ?? vnc?.target.hostID }
+
+    /// Connection state of what's on screen (the focused pane or the remote screen).
+    var connectionState: TerminalSession.State { vnc?.state ?? focusedPane?.state ?? .idle }
+
+    /// OSC 7501 state of the focused terminal pane, if the program reports one.
+    var programStatus: ProgramStatusSummary? { isTerminal ? focusedPane?.programStatus : nil }
 
     var focusedPane: TerminalSession? {
         panes.first { $0.id == focusedPaneID } ?? panes.first
     }
 
     var title: String {
-        browser?.displayTitle ?? focusedPane?.title ?? ""
+        browser?.displayTitle ?? vnc?.title ?? focusedPane?.title ?? ""
     }
 }
 
@@ -48,6 +70,8 @@ final class Workspace {
     var tabs: [WorkspaceTab] = []
     /// The server-status sheet, when open.
     var monitorRequest: MonitorRequest?
+    /// The port-forwarding sheet, when open.
+    var tunnelRequest: TunnelRequest?
     var selectedTabID: UUID? {
         didSet {
             guard let selectedTabID else { return }
@@ -78,9 +102,14 @@ final class Workspace {
         tabs.flatMap(\.panes)
     }
 
+    var vncSessions: [VNCSession] {
+        tabs.compactMap(\.vnc)
+    }
+
     /// Probes live sessions and retries dropped ones (foreground, network change).
     func checkConnections() {
         allSessions.forEach { $0.checkConnection() }
+        vncSessions.forEach { $0.checkConnection() }
     }
 
     var selectedTab: WorkspaceTab? {
@@ -90,6 +119,10 @@ final class Workspace {
     /// Goes to the host's tab if one is open (the one used last), reconnecting it if
     /// it dropped; otherwise opens a tab for it.
     func open(_ host: Host) {
+        if host.connectionProtocol == .vnc {
+            openScreen(host)
+            return
+        }
         let candidates = tabs.filter { $0.panes.contains { $0.target.hostID == host.id } }
         guard let tab = candidates.max(by: { recency($0) < recency($1) }) else {
             openNewTab(host)
@@ -106,13 +139,73 @@ final class Workspace {
     /// Always opens another tab, even if the host already has one.
     func openNewTab(_ host: Host) {
         host.lastConnectedAt = .now
-        open(ConnectionTarget(host: host))
+        if host.connectionProtocol == .vnc {
+            openScreen(ConnectionTarget(host: host))
+        } else {
+            open(ConnectionTarget(host: host))
+        }
+    }
+
+    /// Opens (or returns to) a VNC screen attached to an SSH host using a custom port/hostname.
+    func openVNC(for host: Host, hostname: String? = nil, port: Int = 5900) {
+        host.lastConnectedAt = .now
+        if let tab = tabs.filter({ $0.vnc?.target.hostID == host.id }).max(by: { recency($0) < recency($1) }),
+           let session = tab.vnc {
+            selectedTabID = tab.id
+            if !session.state.isActive, session.state != .needsPassword { session.connect() }
+            return
+        }
+        var target = ConnectionTarget(host: host)
+        target.connectionProtocol = .vnc
+        target.port = port
+        if let hostname, !hostname.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            target.hostname = hostname.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        target.passwordAccount = "\(host.passwordAccount).vnc"
+        openScreen(target)
+    }
+
+    /// A remote screen: back to its tab (reconnecting if it dropped), or a new tab.
+    private func openScreen(_ host: Host) {
+        host.lastConnectedAt = .now
+        guard let tab = tabs.filter({ $0.vnc?.target.hostID == host.id }).max(by: { recency($0) < recency($1) }),
+              let session = tab.vnc else {
+            openScreen(ConnectionTarget(host: host))
+            return
+        }
+        selectedTabID = tab.id
+        if !session.state.isActive, session.state != .needsPassword { session.connect() }
+    }
+
+    private func openScreen(_ target: ConnectionTarget, after neighbor: WorkspaceTab? = nil) {
+        let session = VNCSession(target: target)
+        let tab = WorkspaceTab(vnc: session)
+        let index = neighbor.flatMap { neighbor in tabs.lastIndex { $0.hostID == neighbor.hostID } }
+        tabs.insert(tab, at: index.map { $0 + 1 } ?? tabs.count)
+        selectedTabID = tab.id
+        session.connect()
+    }
+
+    /// Built-in Linux terminal: switches back to an open Linux tab, or opens one.
+    func openLinux() {
+        if let existing = tabs.first(where: { $0.focusedPane?.target.isLinux == true }) {
+            selectedTabID = existing.id
+            if let pane = existing.focusedPane, !pane.state.isActive {
+                pane.connect()
+            }
+            return
+        }
+        open(ConnectionTarget.linux)
     }
 
     /// Another tab like `tab`: the same server, or a fresh browser page (the + in the tab bar).
     func duplicate(_ tab: WorkspaceTab) {
         if tab.browser != nil {
             openBrowser(after: tab)
+            return
+        }
+        if let screen = tab.vnc {
+            openScreen(screen.target, after: tab)
             return
         }
         guard let target = tab.focusedPane?.target else { return }
@@ -150,7 +243,7 @@ final class Workspace {
         let session = TerminalSession(target: target)
         let tab = WorkspaceTab(session: session)
         // Next to its sibling, so tabs for one server stay together.
-        let index = neighbor.flatMap { neighbor in tabs.lastIndex { $0.focusedPane?.target.hostID == neighbor.focusedPane?.target.hostID } }
+        let index = neighbor.flatMap { neighbor in tabs.lastIndex { $0.hostID == neighbor.hostID } }
         tabs.insert(tab, at: index.map { $0 + 1 } ?? tabs.count)
         selectedTabID = tab.id
         session.connect()
@@ -162,8 +255,8 @@ final class Workspace {
 
     /// "服务器 2" for the second tab to the same server, so they can be told apart.
     func title(of tab: WorkspaceTab) -> String {
-        guard let hostID = tab.focusedPane?.target.hostID else { return tab.title }
-        let siblings = tabs.filter { $0.focusedPane?.target.hostID == hostID }
+        guard let hostID = tab.hostID else { return tab.title }
+        let siblings = tabs.filter { $0.hostID == hostID }
         guard siblings.count > 1, let position = siblings.firstIndex(where: { $0.id == tab.id }), position > 0 else { return tab.title }
         return "\(tab.title) \(position + 1)"
     }
@@ -192,6 +285,7 @@ final class Workspace {
     func close(_ tab: WorkspaceTab) {
         tab.panes.forEach { $0.disconnect() }
         tab.browser?.close()
+        tab.vnc?.disconnect()
         guard let index = tabs.firstIndex(where: { $0.id == tab.id }) else { return }
         tabs.remove(at: index)
         recentTabIDs.removeAll { $0 == tab.id }
@@ -218,6 +312,9 @@ final class Workspace {
     }
 
     func isConnected(_ host: Host) -> Bool {
-        tabs.contains { $0.panes.contains { $0.target.hostID == host.id && $0.state == .connected } }
+        tabs.contains { tab in
+            tab.panes.contains { $0.target.hostID == host.id && $0.state == .connected }
+                || (tab.vnc?.target.hostID == host.id && tab.vnc?.state == .connected)
+        }
     }
 }

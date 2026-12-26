@@ -39,6 +39,8 @@ enum TransportError: LocalizedError {
     case missingPassword
     case connectionLost
     case unsupported
+    /// A VNC (remote screen) host, which has no SSH.
+    case screenOnly
 
     var errorDescription: String? {
         switch self {
@@ -59,6 +61,8 @@ enum TransportError: LocalizedError {
             String(localized: "连接已中断（网络断开或服务器无响应）。")
         case .unsupported:
             String(localized: "这种连接方式不支持此操作。")
+        case .screenOnly:
+            String(localized: "这台是远程屏幕（VNC），没有 SSH：只能打开它的屏幕，不能跑命令、传文件或看服务器状态。")
         }
     }
 }

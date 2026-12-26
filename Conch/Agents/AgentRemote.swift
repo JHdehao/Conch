@@ -24,12 +24,19 @@ final class AgentConnection {
     @ObservationIgnored private var connecting: Task<SSHClient, Error>?
     @ObservationIgnored private var sessionPassword: String?
     @ObservationIgnored private var passwordContinuation: CheckedContinuation<String?, Never>?
+    @ObservationIgnored var activeDownloads: [String: Task<URL, Error>] = [:]
 
     init(target: ConnectionTarget) {
         self.target = target
     }
 
     var passwordAccount: String { target.passwordAccount }
+    var isConnected: Bool { client?.isConnected == true }
+    /// 无需弹窗向用户索要密码即可静默建立 SSH 连接（用于主页后台自动发现正在运行的任务）。
+    var canConnectSilently: Bool {
+        if isConnected || target.isLinux || target.authMethod != .password { return true }
+        return sessionPassword != nil || Keychain.string(for: target.passwordAccount) != nil
+    }
 
     func providePassword(_ password: String?, save: Bool) {
         needsPassword = false
@@ -59,7 +66,9 @@ final class AgentConnection {
 
     private func openClient() async throws -> SSHClient {
         var password: String?
-        if target.authMethod == .password {
+        if target.isLinux {
+            password = ""
+        } else if target.authMethod == .password {
             password = sessionPassword ?? Keychain.string(for: target.passwordAccount)
             if password == nil {
                 guard let typed = await askPassword() else { throw CancellationError() }
@@ -89,6 +98,9 @@ final class AgentConnection {
                 }
             }
             keepAlive?.start()
+            #if os(iOS)
+            BackgroundKeeper.shared.evaluate()
+            #endif
             return connection.client
         } catch TransportError.authenticationFailed where target.authMethod == .password {
             // A saved password that no longer works shouldn't be retried forever.
@@ -107,6 +119,9 @@ final class AgentConnection {
         keepAlive = nil
         let client = client
         self.client = nil
+        #if os(iOS)
+        BackgroundKeeper.shared.evaluate()
+        #endif
         Task { try? await client?.close() }
     }
 
@@ -190,17 +205,20 @@ final class AgentConnection {
 
     /// A link can stall without closing (lossy network, path change): it still reports
     /// connected, but no new channel opens within Citadel's 15 seconds.
-    private static func isDead(_ client: SSHClient, _ error: Error) -> Bool {
+    static func isDead(_ client: SSHClient, _ error: Error) -> Bool {
         !client.isConnected || (error as? CitadelError) == .channelCreationFailed
     }
 
     /// Closes a link that stopped delivering; the next call opens a fresh one. Every
     /// stream on it ends too, and their callers reattach.
-    private func drop(_ stale: SSHClient) {
+    func drop(_ stale: SSHClient) {
         if client === stale {
             keepAlive?.stop()
             keepAlive = nil
             client = nil
+            #if os(iOS)
+            BackgroundKeeper.shared.evaluate()
+            #endif
         }
         Task { try? await stale.close() }
     }
@@ -211,6 +229,13 @@ final class AgentConnection {
         for line in output.split(separator: "\n") {
             if line.hasPrefix("@@HOME ") {
                 result.home = String(line.dropFirst(7))
+            } else if line.hasPrefix("@@LAN ") {
+                let ips = line.dropFirst(6).split(separator: " ").map(String.init).filter { !$0.isEmpty }
+                if !ips.isEmpty {
+                    let peer = Tailscale.shared.matchingPeer(target.hostname)
+                    let aliases = [peer?.shortName, peer?.dnsName, peer?.ipv4].compactMap { $0 }
+                    DirectRouteCache.record(host: target.hostname, aliases: aliases, addresses: ips)
+                }
             } else if line.hasPrefix("@@AGENT ") {
                 // "@@AGENT claude ok 2.1.0 (Claude Code)" or "@@AGENT codex" when missing.
                 let parts = line.dropFirst(8).split(separator: " ", maxSplits: 2)
@@ -248,26 +273,20 @@ final class AgentConnection {
         return files.compactMap { fresh[$0.path] ?? known[$0.path] }
     }
 
-    func history(_ session: AgentSessionSummary) async throws -> [AgentItem] {
+    func history(_ session: AgentSessionSummary) async throws -> (items: [AgentItem], context: AgentContextUsage?) {
         // A few hundred log lines run to a megabyte or two even with images stripped
         // (AgentScripts.history); the default 40 KB cap kept only the first handful.
         // Sent gzipped (about a sixth), which on a lossy phone link is the difference
         // between seconds and a timeout.
-        let output = try await AgentScripts.ungzip(captureData(AgentScripts.history(session), timeout: 90, limit: 16 << 20))
-        let lines = String(decoding: output, as: UTF8.self).split(separator: "\n")
-        switch session.kind {
-        case .claude:
-            var parser = ClaudeStreamParser(includeUserText: true)
-            var items: [AgentItem] = []
-            for line in lines {
-                for update in parser.consume(String(line)) {
-                    AgentItem.apply(update, to: &items)
-                }
-            }
-            return items
-        case .codex:
-            return CodexRollout.history(lines)
-        }
+        let compressed = try await captureData(AgentScripts.history(session), timeout: 90, limit: 16 << 20)
+        let driver = session.kind.driver
+        // Decompressing and JSON-parsing multi-megabyte 500k-context transcripts can take
+        // hundreds of milliseconds to seconds; keep it off @MainActor so opening never freezes UI.
+        return try await Task.detached(priority: .userInitiated) {
+            let output = try AgentScripts.ungzip(compressed)
+            let lines = String(decoding: output, as: UTF8.self).split(separator: "\n")
+            return driver.parseHistory(lines)
+        }.value
     }
 
     /// The project's files, relative to `directory`, for @ completion: git's list when it
@@ -319,7 +338,7 @@ extension AgentItem {
             tool.images = images
             tool.state = failed ? .failed : .done
             items[index].kind = .tool(tool)
-        case .session, .denied, .finished, .commands, .context, .pickedUp, .decision, .decisionResolved, .reply, .promptSuggestion:
+        case .session, .denied, .finished, .commands, .context, .metrics, .pickedUp, .decision, .decisionResolved, .reply, .promptSuggestion, .agyCatalog, .agyCommands:
             break
         }
     }

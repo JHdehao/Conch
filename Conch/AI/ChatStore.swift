@@ -7,6 +7,28 @@ struct ChatSummary: Identifiable, Hashable, Codable {
     var updatedAt: Date
 }
 
+/// Persisted context window & throughput snapshot for a saved assistant chat.
+struct SavedChatTelemetry: Codable, Equatable {
+    var usedTokens: Int
+    var limitTokens: Int
+    var providerName: String
+    var modelName: String
+    var activeGroups: [String]
+    var turns: Int
+    var tpsSum: Double
+    var tpsSamples: Int
+    var totalInputTokens: Int
+    var totalCacheReadTokens: Int
+    var totalOutputTokens: Int
+    var lastTtft: Double?
+    var lastTps: Double?
+    var lastInputTokens: Int?
+    var lastCacheReadTokens: Int?
+    var lastOutputTokens: Int?
+    var cumToolOutputChars: Int
+    var lastSystemChars: Int
+}
+
 /// One saved assistant conversation: what's shown, plus the model's own history.
 struct SavedChat: Codable {
     var id: UUID
@@ -16,6 +38,8 @@ struct SavedChat: Codable {
     /// The service/model/endpoint the history was recorded with.
     var signature: String
     var history: JSONValue
+    /// Persisted context & telemetry snapshot (optional for backward compatibility).
+    var telemetry: SavedChatTelemetry? = nil
 }
 
 /// Saves assistant conversations as JSON files in Application Support, keeping the newest 100.

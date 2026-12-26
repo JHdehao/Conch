@@ -84,6 +84,23 @@ final class ConchTerminalView: TerminalView {
         NotificationCenter.default.post(name: .conchOpenLink, object: url)
     }
 
+    /// 要交给 agent 的文字：有选中就用选中的，否则取屏幕上最后 40 行（报错、日志就在眼前）。
+    func contextForAgent(maxLines: Int = 40) -> String? {
+        if selection.active {
+            let selected = selection.getSelectedText().trimmingCharacters(in: .whitespacesAndNewlines)
+            if !selected.isEmpty { return selected }
+        }
+        let terminal = getTerminal()
+        var lines: [String] = []
+        for row in 0..<terminal.rows {
+            guard let line = terminal.getLine(row: row) else { continue }
+            lines.append(line.translateToString(trimRight: true))
+        }
+        while let last = lines.last, last.trimmingCharacters(in: .whitespaces).isEmpty { lines.removeLast() }
+        let text = lines.suffix(maxLines).joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
+    }
+
     /// The URL under `point` (view coordinates, so scrollback included), if any.
     private func link(at point: CGPoint) -> URL? {
         let terminal = getTerminal()

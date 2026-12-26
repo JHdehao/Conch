@@ -90,11 +90,19 @@ struct ConnectingCard: View {
             ProgressView()
                 .controlSize(.regular)
             VStack(spacing: 4) {
-                Text("正在连接 \(session.target.title)")
-                    .font(.headline)
-                Text(verbatim: "\(session.target.username)@\(session.target.hostname):\(session.target.port)")
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
+                if session.target.isLinux {
+                    Text("正在启动 Linux")
+                        .font(.headline)
+                    Text(verbatim: "Debian 13 · Linux 6.18.60 · arm64")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("正在连接 \(session.target.title)")
+                        .font(.headline)
+                    Text(verbatim: "\(session.target.username)@\(session.target.hostname):\(session.target.port)")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                }
             }
             if session.target.connectionProtocol == .mosh {
                 Label("通过 SSH 启动 mosh-server…", systemImage: "antenna.radiowaves.left.and.right")

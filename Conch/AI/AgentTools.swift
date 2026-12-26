@@ -18,10 +18,16 @@ final class AgentToolbox {
     let deviceFiles: () -> [DeviceFile]
     private let device: DeviceToolbox
     private let browser: BrowserToolbox
+    private let phone: PhoneToolbox
     private let web = WebToolbox()
     private let scripts: ScriptToolbox
     private let tailscaleTools: TailscaleToolbox
+    private let linuxTools: LinuxToolbox
+    #if os(iOS)
+    private let scultaTools: ScultaToolbox
+    #endif
     private let revealWorkspace: () -> Void
+    private let openTailRemote: (TailRemoteTarget) -> Void
 
     init(
         modelContext: ModelContext,
@@ -29,6 +35,7 @@ final class AgentToolbox {
         openHost: @escaping (Host) -> Void,
         openAgents: @escaping () -> Void,
         revealWorkspace: @escaping () -> Void,
+        openTailRemote: @escaping (TailRemoteTarget) -> Void = { _ in },
         deliverFile: @escaping (String) -> Void,
         deviceFiles: @escaping () -> [DeviceFile],
         ask: @escaping ([AgentQuestion]) async -> [String: [String]]?,
@@ -45,24 +52,46 @@ final class AgentToolbox {
         device = DeviceToolbox(confirm: confirm)
         scripts = ScriptToolbox(confirm: confirm)
         tailscaleTools = TailscaleToolbox(confirm: confirm)
+        linuxTools = LinuxToolbox(confirm: confirm)
         self.revealWorkspace = revealWorkspace
+        self.openTailRemote = openTailRemote
         browser = BrowserToolbox(workspace: workspace, reveal: revealWorkspace, confirm: confirm)
+        phone = PhoneToolbox(confirm: confirm)
+        #if os(iOS)
+        scultaTools = ScultaToolbox(deliverFile: deliverFile)
+        #endif
     }
 
     // MARK: Definitions
 
     /// Files on this device come first: the model reaches for what's listed first.
-    static let specs: [ToolSpec] = askSpecs + connectionSpecs + DeviceToolbox.specs + documentSpecs + editSpecs + manageSpecs + fileSpecs + ScriptToolbox.specs + WebToolbox.specs + TailscaleToolbox.specs + BrowserToolbox.specs
+    static let specs: [ToolSpec] = askSpecs + connectionSpecs + LinuxToolbox.specs + DeviceToolbox.specs + documentSpecs + editSpecs + manageSpecs + fileSpecs + ScriptToolbox.specs + WebToolbox.specs + TailscaleToolbox.specs + BrowserToolbox.specs + phoneSpecs + scultaSpecs
+
+    /// Operating the phone itself only means something on an iPhone with ConchWDA bundled.
+    #if os(iOS) && canImport(ConchWDA)
+    private static let phoneSpecs = PhoneToolbox.specs
+    #else
+    private static let phoneSpecs: [ToolSpec] = []
+    #endif
+    #if os(iOS) && CONCH_SCULTA
+    private static let scultaSpecs = ScultaToolbox.specs
+    #else
+    private static let scultaSpecs: [ToolSpec] = []
+    #endif
 
     /// What the model is offered right now: memory tools only while memory is on,
     /// web lookup only while the user allows it.
     static var currentSpecs: [ToolSpec] {
         var offered = MemoryStore.isEnabled ? specs + memorySpecs : specs
         if !WebLookup.isEnabled { offered.removeAll { WebToolbox.names.contains($0.name) } }
-        return offered
+        #if os(iOS)
+        // Phones not set up for the phone tools only get the two that explain the setup.
+        if !PhoneToolbox.isSetUp { offered.removeAll { PhoneToolbox.names.contains($0.name) && !PhoneToolbox.setupNames.contains($0.name) } }
+        #endif
+        return offered + MCPHub.managementSpecs + MCPHub.shared.specs
     }
 
-    private static let memorySpecs: [ToolSpec] = [
+    static let memorySpecs: [ToolSpec] = [
         ToolSpec(name: "remember", description: "记住一条关于用户的持久信息（偏好、环境、习惯、纠正过的做法），以后的对话都能看到。要更新已有的一条，传 replaces。", schema: [
             "type": "object",
             "properties": [
@@ -76,7 +105,7 @@ final class AgentToolbox {
         ]),
     ]
 
-    private static let askSpecs: [ToolSpec] = [
+    static let askSpecs: [ToolSpec] = [
         ToolSpec(name: "ask_user", description: "需要用户拿主意时（几种做法二选一、缺一个关键信息、确认偏好），用选项卡片问用户，比在回复里提问更方便用户回答。一次最多 4 个问题，每题 2–4 个选项，推荐项放第一个并在 label 末尾标「（推荐）」。用户总能自己填答案。能自己查到或决定的事不要问。", schema: [
             "type": "object",
             "properties": [
@@ -125,15 +154,14 @@ final class AgentToolbox {
         return questions.map { "\($0.text)：\((answers[$0.id] ?? []).joined(separator: "、"))" }.joined(separator: "\n")
     }
 
-    private static let connectionSpecs: [ToolSpec] = {
-        let serverRef: JSONValue = ["type": "string", "description": "服务器的 id、名称或主机地址"]
-        let terminalRef: JSONValue = ["type": "string", "description": "服务器的 id、名称或主机地址"]
-        let themeIDs: JSONValue = .array(TerminalTheme.all.map { .string($0.id) })
+    static let connectionSpecs: [ToolSpec] = {
+        let serverRef: JSONValue = ["type": "string", "description": "服务器 id/名/地址"]
+        let terminalRef: JSONValue = ["type": "string", "description": "服务器 id/名/地址"]
         return [
-            ToolSpec(name: "get_app_state", description: "查看当前状态：所有服务器、打开的终端会话及其连接状态和最近的错误、外观设置。回答问题或排查故障前先调用。", schema: [
+            ToolSpec(name: "get_app_state", description: "查看当前状态：所有服务器及其远程桌面配置（TailRemote/VNC）、打开的终端会话及其连接状态和最近的错误、浏览器/Tailscale/内置 Linux 状态、外观设置。回答问题或排查故障前先调用。", schema: [
                 "type": "object", "properties": [:],
             ]),
-            ToolSpec(name: "add_server", description: "添加一台服务器。不要在聊天里索要密码：留空后，用户连接时会在安全输入框里输入。", schema: [
+            ToolSpec(name: "add_server", description: "添加一台服务器。不要在聊天里索要密码：留空后，用户连接时会在安全输入框里输入。如果只是给已有 SSH 电脑配远程桌面，请用 configure_remote_desktop，无需另建独立 VNC 服务器。", schema: [
                 "type": "object",
                 "properties": [
                     "hostname": ["type": "string", "description": "域名或 IP"],
@@ -141,7 +169,7 @@ final class AgentToolbox {
                     "port": ["type": "integer", "description": "SSH 端口，默认 22"],
                     "name": ["type": "string", "description": "显示名称"],
                     "group": ["type": "string", "description": "分组，可选"],
-                    "protocol": ["type": "string", "enum": ["ssh", "mosh"]],
+                    "protocol": ["type": "string", "enum": ["ssh", "mosh", "vnc"], "description": "vnc = 仅远程屏幕的独立主机（无 SSH）；已有 SSH 主机请用 configure_remote_desktop 配 TailRemote/VNC"],
                     "auth_method": ["type": "string", "enum": ["password", "key"]],
                     "key_name": ["type": "string", "description": "使用密钥认证时的密钥名称"],
                     "color": ["type": "string", "enum": .array(HostTint.allCases.map { .string($0.rawValue) })],
@@ -154,10 +182,24 @@ final class AgentToolbox {
                     "server": serverRef,
                     "hostname": ["type": "string"], "username": ["type": "string"], "port": ["type": "integer"],
                     "name": ["type": "string"], "group": ["type": "string"],
-                    "protocol": ["type": "string", "enum": ["ssh", "mosh"]],
+                    "protocol": ["type": "string", "enum": ["ssh", "mosh", "vnc"], "description": "vnc = 仅远程屏幕的独立主机（无 SSH）；已有 SSH 主机请用 configure_remote_desktop 配 TailRemote/VNC"],
                     "auth_method": ["type": "string", "enum": ["password", "key"]],
                     "key_name": ["type": "string"],
                     "color": ["type": "string", "enum": .array(HostTint.allCases.map { .string($0.rawValue) })],
+                ],
+                "required": ["server"],
+            ]),
+            ToolSpec(name: "configure_remote_desktop", description: "查看、填写、SSH 自动探测、打开或清除某台服务器的远程桌面配置（TailRemote WebRTC 局域网/Tailscale 地址与 Token，以及备用 VNC 地址和端口）。set 为局部更新，只传需要改的字段（传空字符串清空文本项，vnc_port 传 0 清空 VNC 端口）；detect 会经 SSH 自动探测远端 tailremote 并保存（保留原 VNC 配置）。绝不在回复里复述 Token 明文。", schema: [
+                "type": "object",
+                "properties": [
+                    "server": serverRef,
+                    "action": ["type": "string", "enum": ["get", "set", "detect", "open", "clear"], "description": "默认 set；get 查看当前配置，detect 通过 SSH 自动探测 tailremote 并保存，open 打开远程桌面，clear 清除配置"],
+                    "lan_url": ["type": "string", "description": "TailRemote 局域网直连地址，如 http://192.168.1.10:7442；传空字符串清除"],
+                    "tailscale_url": ["type": "string", "description": "TailRemote Tailscale HTTPS 地址，如 https://host.tailxxxx.ts.net:7443；传空字符串清除"],
+                    "token": ["type": "string", "description": "TailRemote --direct 模式访问 Token；传空字符串清除"],
+                    "vnc_port": ["type": "integer", "description": "备用 VNC 端口（1–65535，通常 5900）；传 0 清除"],
+                    "vnc_host": ["type": "string", "description": "备用 VNC 地址（留空复用服务器地址）；传空字符串清除"],
+                    "mode": ["type": "string", "enum": ["auto", "tailremote", "vnc"], "description": "仅 action=open 时有效：auto 优先 TailRemote、无则走 VNC"],
                 ],
                 "required": ["server"],
             ]),
@@ -173,11 +215,12 @@ final class AgentToolbox {
             ToolSpec(name: "diagnose_connection", description: "逐层诊断连接问题：DNS、TCP 端口、SSH 服务、主机密钥、登录，并返回每一步的结果。连不上时优先调用。", schema: [
                 "type": "object", "properties": ["server": serverRef], "required": ["server"],
             ]),
-            ToolSpec(name: "run_remote_command", description: "在服务器上执行一条命令并返回输出（新开独立连接，不影响终端）。用于检查状态或修复问题。每次执行前都会请用户确认。需要已保存的密码或密钥。", schema: [
+            ToolSpec(name: "run_remote_command", description: "在服务器上执行一条命令并返回输出（新开独立连接，不影响终端）。用于检查状态或修复问题。按权限模式请用户确认。需要已保存的密码或密钥。默认最多等 30 秒，耗时长的（编译、下载、sleep）把 timeout 调大；放到后台的命令要重定向输出（nohup 命令 > 日志 2>&1 &），否则会一直等到超时。", schema: [
                 "type": "object",
                 "properties": [
                     "server": serverRef,
                     "command": ["type": "string", "description": "要执行的 shell 命令"],
+                    "timeout": ["type": "integer", "description": "最多等几秒，默认 30，最多 600"],
                     "reason": ["type": "string", "description": "用一句话向用户说明为什么要执行"],
                 ],
                 "required": ["server", "command", "reason"],
@@ -195,18 +238,18 @@ final class AgentToolbox {
                 ],
                 "required": ["text"],
             ]),
-            ToolSpec(name: "set_appearance", description: "修改终端外观，只传需要改的字段。可用主题：\(TerminalTheme.all.map { "\($0.id)（\($0.name)）" }.joined(separator: "、"))。", schema: [
+            ToolSpec(name: "set_appearance", description: "修改终端外观，只传需要改的字段。可用主题 id：\(TerminalTheme.all.map(\.id).joined(separator: ", "))。", schema: [
                 "type": "object",
                 "properties": [
-                    "theme": ["type": "string", "enum": themeIDs, "description": "同时设为深色和浅色主题，并关闭跟随系统"],
-                    "dark_theme": ["type": "string", "enum": themeIDs],
-                    "light_theme": ["type": "string", "enum": themeIDs],
+                    "theme": ["type": "string", "description": "同时设为深浅主题并关闭跟随系统"],
+                    "dark_theme": ["type": "string"],
+                    "light_theme": ["type": "string"],
                     "follow_system": ["type": "boolean"],
                     "font": ["type": "string", "enum": .array(TerminalFont.allCases.map { .string($0.rawValue) })],
-                    "font_size": ["type": "integer", "description": "9 到 28"],
+                    "font_size": ["type": "integer", "description": "9–28"],
                     "cursor": ["type": "string", "enum": .array(CursorShape.allCases.map { .string($0.rawValue) })],
                     "cursor_blink": ["type": "boolean"],
-                    "opacity": ["type": "number", "description": "Mac 窗口不透明度 0.5 到 1"],
+                    "opacity": ["type": "number", "description": "Mac 窗口不透明度 0.5–1"],
                 ],
             ]),
             ToolSpec(name: "generate_key", description: "生成一把新的 Ed25519 SSH 密钥，返回公钥。", schema: [
@@ -220,11 +263,11 @@ final class AgentToolbox {
             ToolSpec(name: "forget_host_key", description: "删除某台服务器已记录的主机密钥指纹（服务器重装后指纹变化时使用，会请用户确认）。", schema: [
                 "type": "object", "properties": ["server": serverRef], "required": ["server"],
             ]),
-            ToolSpec(name: "ask_coding_agent", description: "把编程任务交给那台电脑上的 Claude Code 或 Codex 去做（在“AI 编程”里新开一个对话，会请用户确认），等它完成后返回它的回复。适合写代码、改 bug、跑测试、解释项目等需要在项目里动手的事。", schema: [
+            ToolSpec(name: "ask_coding_agent", description: "把编程任务交给那台电脑上的远程 AI 编程代理去做（支持 Claude Code / Codex / Antigravity(agy) / Freehand / Pi / DeepSeek Harness(dsh)，会在“电脑”页新开一个对话并请用户确认），等它完成后返回回复。适合写代码、改 bug、跑测试、解释项目等需要在项目里动手的事。", schema: [
                 "type": "object",
                 "properties": [
                     "server": serverRef,
-                    "agent": ["type": "string", "enum": ["claude", "codex"], "description": "默认 claude"],
+                    "agent": ["type": "string", "enum": .array(AgentKind.allCases.map { .string($0.rawValue) }), "description": "代理类型：claude / codex / agy / freehand / pi / dsh，默认 claude"],
                     "directory": ["type": "string", "description": "项目目录，如 ~/code/app；默认主目录"],
                     "prompt": ["type": "string", "description": "交给它的任务，写清楚目标"],
                     "wait_seconds": ["type": "integer", "description": "最多等多久（秒），默认 120，最多 600；超时后它会继续在后台运行"],
@@ -236,15 +279,29 @@ final class AgentToolbox {
 
     /// Short, human-readable label shown in the chat while a tool runs.
     func activityLabel(for call: ToolCall) -> String {
-        WebToolbox.activityLabel(for: call) ?? ScriptToolbox.activityLabel(for: call) ?? TailscaleToolbox.activityLabel(for: call) ?? Self.documentActivityLabel(for: call) ?? Self.editActivityLabel(for: call) ?? Self.manageActivityLabel(for: call) ?? Self.fileActivityLabel(for: call) ?? browser.activityLabel(for: call) ?? Self.activityLabel(for: call)
+        #if os(iOS)
+        if let scultaLabel = ScultaToolbox.activityLabel(for: call) { return scultaLabel }
+        #endif
+        return MCPHub.shared.activityLabel(for: call) ?? WebToolbox.activityLabel(for: call) ?? ScriptToolbox.activityLabel(for: call) ?? LinuxToolbox.activityLabel(for: call) ?? TailscaleToolbox.activityLabel(for: call) ?? Self.documentActivityLabel(for: call) ?? Self.editActivityLabel(for: call) ?? Self.manageActivityLabel(for: call) ?? Self.fileActivityLabel(for: call) ?? browser.activityLabel(for: call) ?? phone.activityLabel(for: call) ?? Self.activityLabel(for: call)
     }
 
     private static func activityLabel(for call: ToolCall) -> String {
         let server = call.input["server"]?.string ?? call.input["hostname"]?.string ?? ""
         switch call.name {
+        case AgentToolbox.loadToolsName:
+            let groups = (call.input["groups"]?.array ?? []).compactMap(\.string).joined(separator: "、")
+            return String(localized: "加载工具：\(groups)")
         case "get_app_state": return String(localized: "查看状态")
         case "add_server": return String(localized: "添加服务器 \(server)")
         case "update_server": return String(localized: "修改服务器 \(server)")
+        case "configure_remote_desktop":
+            switch call.input["action"]?.string ?? "set" {
+            case "get": return String(localized: "查看 \(server) 远程桌面配置")
+            case "detect": return String(localized: "探测 \(server) 远程桌面")
+            case "open": return String(localized: "打开 \(server) 远程桌面")
+            case "clear": return String(localized: "清除 \(server) 远程桌面配置")
+            default: return String(localized: "配置 \(server) 远程桌面")
+            }
         case "delete_server": return String(localized: "删除服务器 \(server)")
         case "connect": return String(localized: "连接 \(server)")
         case "disconnect": return String(localized: "断开 \(server)")
@@ -258,7 +315,9 @@ final class AgentToolbox {
         case "forget_host_key": return String(localized: "删除 \(server) 的旧指纹")
         case "remember": return String(localized: "记住：\(call.input["text"]?.string?.prefix(40) ?? "")")
         case "forget": return String(localized: "忘掉记忆 \(call.input["id"]?.string ?? "")")
-        case "ask_coding_agent": return String(localized: "交给 \(call.input["agent"]?.string == "codex" ? "Codex" : "Claude Code")：\(call.input["prompt"]?.string?.prefix(40) ?? "")")
+        case "ask_coding_agent":
+            let agentName = AgentKind(rawValue: call.input["agent"]?.string ?? "")?.label ?? "Claude Code"
+            return String(localized: "交给 \(agentName)：\(call.input["prompt"]?.string?.prefix(40) ?? "")")
         default: return DeviceToolbox.activityLabel(for: call) ?? call.name
         }
     }
@@ -276,10 +335,25 @@ final class AgentToolbox {
                 let shot = try await browser.screenshot(call.input, label: activityLabel(for: call))
                 return ToolOutput(callID: call.id, content: shot.text, isError: false, images: [shot.image])
             }
-            let text = if WebToolbox.names.contains(call.name) {
+            if PhoneToolbox.names.contains(call.name) {
+                let result = try await phone.execute(call.name, call.input)
+                return ToolOutput(callID: call.id, content: result.text, isError: false, images: result.images)
+            }
+            #if os(iOS)
+            if ScultaToolbox.names.contains(call.name) {
+                return scultaTools.call(call)
+            }
+            #endif
+            let text = if MCPHub.managementNames.contains(call.name) {
+                try await MCPHub.shared.executeManagement(call.name, call.input, confirm: confirm)
+            } else if MCPHub.shared.owns(call.name) {
+                try await MCPHub.shared.call(call, confirm: confirm)
+            } else if WebToolbox.names.contains(call.name) {
                 WebLookup.isEnabled ? try await web.execute(call.name, call.input) : String(localized: "用户关闭了快速联网，请用 browser_open 在浏览器里查。")
             } else if ScriptToolbox.names.contains(call.name) {
                 try await scripts.execute(call.name, call.input)
+            } else if LinuxToolbox.names.contains(call.name) {
+                try await linuxTools.execute(call.name, call.input)
             } else if Self.documentToolNames.contains(call.name) {
                 try await executeDocument(call.name, call.input)
             } else if Self.editToolNames.contains(call.name) {
@@ -317,6 +391,7 @@ final class AgentToolbox {
         case "get_app_state": return appState()
         case "add_server": return try addServer(input)
         case "update_server": return try updateServer(input)
+        case "configure_remote_desktop": return try await configureRemoteDesktop(input)
         case "delete_server": return try await deleteServer(input)
         case "connect": return try await connect(input)
         case "disconnect": return try disconnect(input)
@@ -397,6 +472,29 @@ final class AgentToolbox {
 
     // MARK: Tools
 
+    /// Compact, stable snapshot of configured servers and active sessions injected at chat start.
+    /// Never includes passwords, keys, or other secrets.
+    func environmentSnapshot() -> String {
+        let sortedHosts = hosts.sorted { $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending }
+        let openSessions = workspace.allSessions
+        guard !sortedHosts.isEmpty || !openSessions.isEmpty else { return "" }
+        var lines: [String] = ["", "# 当前 App 环境快照"]
+        if !sortedHosts.isEmpty {
+            let shown = sortedHosts.prefix(12).map { host -> String in
+                let group = host.group.isEmpty ? "" : " [\(host.group)]"
+                let desktop = TailRemoteStore.shared.config(for: host.id) != nil ? " [已配远程桌面]" : ""
+                return "\(host.displayName) (\(host.subtitle))\(group)\(desktop)"
+            }
+            let suffix = sortedHosts.count > 12 ? " 等共 \(sortedHosts.count) 台" : ""
+            lines.append("- 已配置服务器：\(shown.joined(separator: "；"))\(suffix)")
+        }
+        if !openSessions.isEmpty {
+            let titles = openSessions.prefix(6).map { "\($0.target.title)（\(describe($0.state))）" }
+            lines.append("- 已打开终端：\(titles.joined(separator: "、"))")
+        }
+        return lines.joined(separator: "\n")
+    }
+
     private func appState() -> String {
         var lines = [String(localized: "服务器：")]
         for host in hosts {
@@ -407,6 +505,9 @@ final class AgentToolbox {
                 line += String(localized: "（密钥 \(key.name)）")
             }
             if !host.group.isEmpty { line += String(localized: " 分组=\(host.group)") }
+            if let rd = TailRemoteStore.shared.config(for: host.id) {
+                line += String(localized: " 远程桌面=\(describeRemoteDesktop(rd, host: host))")
+            }
             lines.append(line)
         }
         if hosts.isEmpty { lines.append(String(localized: "（还没有服务器）")) }
@@ -423,6 +524,7 @@ final class AgentToolbox {
 
         lines.append(browser.stateSummary)
         lines.append(tailscaleSummary)
+        if LinuxVM.isSupported { lines.append(LinuxToolbox.stateSummary) }
         lines.append(String(localized: "密钥：\(keys.isEmpty ? "（没有）" : keys.map(\.name).joined(separator: "、"))"))
         let defaults = UserDefaults.standard
         lines.append(String(localized: "外观：深色主题=\(defaults.string(forKey: AppearanceKey.darkTheme) ?? TerminalTheme.claudeDark.id) 浅色主题=\(defaults.string(forKey: AppearanceKey.lightTheme) ?? TerminalTheme.claudeLight.id) 跟随系统=\(defaults.object(forKey: AppearanceKey.followSystem) as? Bool ?? true) 字号=\(Int(defaults.object(forKey: AppearanceKey.fontSize) as? Double ?? defaultFontSize))"))
@@ -494,12 +596,182 @@ final class AgentToolbox {
         }
         sessions(for: host).forEach { $0.disconnect() }
         Keychain.delete(host.passwordAccount)
+        TailRemoteStore.shared.set(nil, for: host.id)
         modelContext.delete(host)
         try? modelContext.save()
         return String(localized: "已删除")
     }
 
+    private func describeRemoteDesktop(_ cfg: TailRemoteConfig, host: Host) -> String {
+        var parts: [String] = []
+        if cfg.hasTailRemote {
+            var tr: [String] = []
+            let lan = cfg.lanURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            let ts = cfg.tailscaleURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !lan.isEmpty { tr.append("LAN=\(lan)") }
+            if !ts.isEmpty { tr.append("Tailscale=\(ts)") }
+            if !cfg.token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                tr.append(String(localized: "已设 Token"))
+            }
+            parts.append("TailRemote(\(tr.joined(separator: ", ")))")
+        }
+        if cfg.hasVNC, let port = cfg.vncPort {
+            let vncHost = cfg.vncHost?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let addr = (vncHost?.isEmpty == false ? vncHost! : host.hostname)
+            parts.append("VNC(\(addr):\(port))")
+        }
+        return parts.isEmpty ? String(localized: "未配置") : parts.joined(separator: " / ")
+    }
+
+    private func validateRemoteDesktopURL(_ raw: String, field: String) throws -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        let withScheme = trimmed.contains("://") ? trimmed : "http://\(trimmed)"
+        guard let url = URL(string: withScheme),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              url.host?.isEmpty == false else {
+            throw ToolError("\(field) 不是有效的 http/https 地址：\(trimmed)")
+        }
+        return trimmed
+    }
+
+    private func configureRemoteDesktop(_ input: JSONValue) async throws -> String {
+        let host = try host(input)
+        let action = (input["action"]?.string ?? "set").lowercased()
+        let store = TailRemoteStore.shared
+
+        switch action {
+        case "get":
+            guard let cfg = store.config(for: host.id) else {
+                return String(localized: "\(host.displayName) 尚未配置远程桌面（可用 action=detect 自动探测，或 action=set 填写）。")
+            }
+            return String(localized: "\(host.displayName) 远程桌面：\(describeRemoteDesktop(cfg, host: host))")
+
+        case "set":
+            var cfg = store.config(for: host.id) ?? TailRemoteConfig()
+            var touched = false
+            if let lan = input["lan_url"]?.string {
+                cfg.lanURL = try validateRemoteDesktopURL(lan, field: "lan_url")
+                touched = true
+            }
+            if let ts = input["tailscale_url"]?.string {
+                cfg.tailscaleURL = try validateRemoteDesktopURL(ts, field: "tailscale_url")
+                touched = true
+            }
+            if let token = input["token"]?.string {
+                cfg.token = token.trimmingCharacters(in: .whitespacesAndNewlines)
+                touched = true
+            }
+            if let vncPort = input["vnc_port"]?.int {
+                if vncPort == 0 {
+                    cfg.vncPort = nil
+                } else {
+                    guard (1...65535).contains(vncPort) else { throw ToolError("vnc_port 必须在 1–65535 之间（传 0 清除）") }
+                    cfg.vncPort = vncPort
+                }
+                touched = true
+            }
+            if let vncHost = input["vnc_host"]?.string {
+                let cleaned = vncHost.trimmingCharacters(in: .whitespacesAndNewlines)
+                cfg.vncHost = cleaned.isEmpty ? nil : cleaned
+                touched = true
+            }
+            guard touched else {
+                throw ToolError("请至少传入一个要修改的字段（lan_url / tailscale_url / token / vnc_port / vnc_host），或使用 action=get/detect/open/clear")
+            }
+            store.set(cfg.isConfigured ? cfg : nil, for: host.id)
+            guard cfg.isConfigured else {
+                return String(localized: "已清空 \(host.displayName) 的远程桌面配置。")
+            }
+            return String(localized: "已保存 \(host.displayName) 的远程桌面配置：\(describeRemoteDesktop(cfg, host: host))")
+
+        case "detect":
+            guard host.connectionProtocol.usesSSH else {
+                throw ToolError("\(host.displayName) 不是 SSH 主机，无法通过 SSH 自动探测 tailremote")
+            }
+            let detected = try await store.detectViaSSH(for: host)
+            guard detected.hasTailRemote else {
+                return String(localized: "在 \(host.displayName) 上未检测到运行中的 tailremote 服务，原配置保持不变。")
+            }
+            var merged = store.config(for: host.id) ?? TailRemoteConfig()
+            merged.lanURL = detected.lanURL
+            merged.tailscaleURL = detected.tailscaleURL
+            merged.token = detected.token
+            store.set(merged, for: host.id)
+            return String(localized: "已探测并保存 \(host.displayName) 的远程桌面：\(describeRemoteDesktop(merged, host: host))")
+
+        case "open":
+            let mode = (input["mode"]?.string ?? "auto").lowercased()
+            let cfg = store.config(for: host.id)
+            if mode == "tailremote" || (mode == "auto" && cfg?.hasTailRemote == true) {
+                guard let cfg, cfg.hasTailRemote else {
+                    throw ToolError("\(host.displayName) 尚未配置 TailRemote 地址")
+                }
+                #if os(iOS)
+                openTailRemote(TailRemoteTarget(hostName: host.displayName, config: cfg))
+                return String(localized: "已打开 \(host.displayName) 的 TailRemote 远程桌面（\(describeRemoteDesktop(cfg, host: host))）。")
+                #else
+                return String(localized: "当前平台暂不支持从助手直接弹出全屏 TailRemote，请在主界面电脑列表中打开 \(host.displayName) 的远程桌面。")
+                #endif
+            }
+            if mode == "vnc" || mode == "auto" {
+                if let cfg, cfg.hasVNC, let port = cfg.vncPort {
+                    workspace.openVNC(for: host, hostname: cfg.vncHost, port: port)
+                    revealWorkspace()
+                    return String(localized: "已打开 \(host.displayName) 的备用 VNC 远程桌面（端口 \(port)）。")
+                }
+                if host.connectionProtocol == .vnc {
+                    openHost(host)
+                    return String(localized: "已打开 \(host.displayName) 的 VNC 远程桌面。")
+                }
+                throw ToolError("\(host.displayName) 尚未配置远程桌面（TailRemote 或备用 VNC）")
+            }
+            throw ToolError("mode 只能是 auto、tailremote 或 vnc")
+
+        case "clear":
+            guard store.config(for: host.id) != nil else {
+                return String(localized: "\(host.displayName) 本来就没有远程桌面配置。")
+            }
+            guard await confirm(ConfirmationRequest(
+                title: String(localized: "清除 \(host.displayName) 的远程桌面配置？"),
+                detail: String(localized: "将移除该主机保存的 TailRemote 地址、Token 与备用 VNC 设置。"),
+                isDestructive: true
+            )) else { return String(localized: "用户取消了") }
+            store.set(nil, for: host.id)
+            return String(localized: "已清除 \(host.displayName) 的远程桌面配置。")
+
+        default:
+            throw ToolError("action 只能是 get、set、detect、open 或 clear")
+        }
+    }
+
+    private func isLinuxServerRef(_ input: JSONValue) -> Bool {
+        guard let raw = input["server"]?.string?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !raw.isEmpty else { return false }
+        return raw == "linux"
+            || raw == "内置 linux"
+            || raw == "内置linux"
+            || raw == "built-in linux"
+            || raw == ConnectionTarget.linuxID.uuidString.lowercased()
+    }
+
     private func connect(_ input: JSONValue) async throws -> String {
+        if isLinuxServerRef(input) {
+            workspace.openLinux()
+            guard let session = workspace.selectedTab?.focusedPane, session.target.isLinux else {
+                return String(localized: "已打开 Linux 终端")
+            }
+            for _ in 0..<40 {
+                switch session.state {
+                case .connected: return String(localized: "内置 Linux 已启动并连接")
+                case .failed(let message): return String(localized: "启动失败：\(message)")
+                case .closed: return String(localized: "终端已关闭")
+                default: try await Task.sleep(for: .milliseconds(500))
+                }
+            }
+            return String(localized: "20 秒内还没启动完成，当前状态：\(describe(session.state))")
+        }
         let host = try host(input)
         openHost(host)
         guard let session = workspace.selectedTab?.focusedPane else { return String(localized: "已打开终端") }
@@ -544,12 +816,19 @@ final class AgentToolbox {
             isDestructive: CommandRisk.isDangerous(command)
         )) else { return String(localized: "用户拒绝执行这条命令") }
 
-        let result = try await ConnectionDoctor.run(ConnectionTarget(host: host), command: command)
+        let timeout = TimeInterval(min(max(input["timeout"]?.int ?? 30, 5), 600))
+        let result = try await ConnectionDoctor.run(ConnectionTarget(host: host), command: command, timeout: timeout)
         let output = result.output.count > 8000 ? String(localized: "…(前面省略)\n") + result.output.suffix(8000) : result.output
         return String(localized: "退出码 \(result.exitCode)\n\(output.isEmpty ? "（没有输出）" : output)")
     }
 
     private func targetSession(_ input: JSONValue) throws -> TerminalSession {
+        if isLinuxServerRef(input) {
+            guard let session = workspace.allSessions.last(where: { $0.target.isLinux }) else {
+                throw ToolError("内置 Linux 终端还没有打开")
+            }
+            return session
+        }
         if input["server"]?.string?.isEmpty == false {
             let host = try host(input)
             guard let session = sessions(for: host).last else { throw ToolError("\(host.displayName) 没有打开的终端") }
@@ -710,7 +989,7 @@ extension AgentToolbox {
 
         let started = hub.start(host: host, kind: kind, cwd: directory)
         started.send(prompt)
-        hub.focusOnOpen = started.id
+        hub.focusOnOpen = .conversation(started.id)
         openAgents()
 
         let deadline = Date.now.addingTimeInterval(TimeInterval(min(max(input["wait_seconds"]?.int ?? 120, 10), 600)))
@@ -727,10 +1006,10 @@ extension AgentToolbox {
             default: nil
             }
         }.joined(separator: "\n")
-        var result = started.isRunning ? String(localized: "\(kind.label) 还在工作（已在“AI 编程”窗口打开，可以继续等或让用户去看）。目前进展：\n") : String(localized: "\(kind.label) 完成了：\n")
+        var result = started.isRunning ? String(localized: "\(kind.label) 还在工作（已在“电脑”页打开，可以继续等或让用户去看）。目前进展：\n") : String(localized: "\(kind.label) 完成了：\n")
         result += text.isEmpty ? String(localized: "（还没有输出）") : text.clipped(to: 6000)
         if !started.deniedTools.isEmpty {
-            result += String(localized: "\n它想使用 \(started.deniedTools.joined(separator: "、"))，但当前权限模式不允许；用户可以在“AI 编程”窗口里点“允许并继续”。")
+            result += String(localized: "\n它想使用 \(started.deniedTools.joined(separator: "、"))，但当前权限模式不允许；用户可以在“电脑”页对应对话里点“允许并继续”。")
         }
         return result
     }

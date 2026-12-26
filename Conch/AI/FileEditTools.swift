@@ -47,7 +47,7 @@ extension AgentToolbox {
         ]),
     ]
 
-    static let locationSchema: JSONValue = ["type": "string", "description": "不填 = 这台设备上的共享文件夹（默认，也是用户在“文件”App 里看到的 Conch 文件夹）；或者服务器的名称 / id / 地址"]
+    static let locationSchema: JSONValue = ["type": "string", "description": "不填=本机共享文件夹；或填服务器名/id/地址"]
 
     static let editToolNames: Set<String> = Set(editSpecs.map(\.name))
 

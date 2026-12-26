@@ -52,6 +52,7 @@ final class CodexAppServerSession {
     private var turnBaseline: JSONValue?
     private var latestTotal: JSONValue?
     private var threadTotal: JSONValue?
+    private var turnStartedAt: Date?
     private var failure: String?
 
     /// The handshake written when the process starts: initialize, then start or resume the thread.
@@ -141,6 +142,7 @@ final class CodexAppServerSession {
         let input = pending.removeFirst()
         turnBaseline = threadTotal
         latestTotal = nil
+        turnStartedAt = .now
         switch input.action {
         case .message:
             var params: [String: JSONValue] = ["threadId": .string(threadID), "input": Self.content(input)]
@@ -327,8 +329,21 @@ final class CodexAppServerSession {
             case "interrupted":
                 updates.append(.finished(summary: nil, error: nil))
             default:
+                if let bill, !bill.isEmpty {
+                    let elapsedSec = turnStartedAt.map { Date.now.timeIntervalSince($0) } ?? 0
+                    let tps: Double? = (bill.output > 0 && elapsedSec >= 0.1) ? (Double(bill.output) / elapsedSec) : nil
+                    let totalInput = bill.input + bill.cacheRead + bill.cacheWrite
+                    updates.append(.metrics(AgentTurnMetrics(
+                        tps: tps,
+                        ttftSeconds: nil,
+                        cacheReadTokens: bill.cacheRead,
+                        totalInputTokens: totalInput,
+                        outputTokens: bill.output
+                    )))
+                }
                 updates.append(.finished(summary: bill.map(\.summary), error: nil))
             }
+            turnStartedAt = nil
             failure = nil
             startNextTurnIfReady()
             return updates

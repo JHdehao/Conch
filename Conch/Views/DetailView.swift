@@ -1,20 +1,31 @@
 import SwiftUI
 
 struct DetailView: View {
+    @ObserveHotReload var hotReload  // 热重载：换入新代码后重算 body（HotReload.swift）
     let workspace: Workspace
     let hosts: [Host]
     let onConnect: (Host) -> Void
     let onNewHost: () -> Void
     let onOpenBrowser: () -> Void
+    @State private var showingLinuxDisplay = false
 
     var body: some View {
         AppearanceReader { appearance in
             Group {
                 if let tab = workspace.selectedTab {
+                    let fullScreen = tab.vnc?.isFullScreen == true
+                    #if os(iOS)
+                    let showTabStrip = !fullScreen && (UIDevice.current.userInterfaceIdiom != .phone || workspace.tabs.count > 1)
+                    #else
+                    let showTabStrip = !fullScreen
+                    #endif
                     VStack(spacing: 0) {
-                        TabStrip(workspace: workspace)
+                        if showTabStrip { TabStrip(workspace: workspace) }
                         if let page = tab.browser {
                             BrowserView(page: page)
+                                .id(tab.id)
+                        } else if let screen = tab.vnc {
+                            VNCView(session: screen, onClose: { workspace.close(tab) })
                                 .id(tab.id)
                         } else {
                             TabContent(tab: tab, workspace: workspace, appearance: appearance)
@@ -27,10 +38,19 @@ struct DetailView: View {
                     .navigationTitle(workspace.title(of: tab))
                     #if os(iOS)
                     .navigationBarTitleDisplayMode(.inline)
-                    .toolbarBackground(appearance.theme.chrome.canvasColor, for: .navigationBar)
+                    .toolbarBackgroundVisibility(tab.browser == nil ? .hidden : .automatic, for: .navigationBar)
                     .toolbarColorScheme(tab.browser == nil ? (appearance.theme.isDark ? .dark : .light) : nil, for: .navigationBar)
                     #endif
-                    .toolbar { TerminalToolbar(workspace: workspace, tab: tab) }
+                    .toolbar { TerminalToolbar(workspace: workspace, tab: tab, showingLinuxDisplay: $showingLinuxDisplay) }
+                    #if os(iOS)
+                    // A remote screen in full screen: nothing but the picture (VNCView keeps a small bar).
+                    .toolbar(fullScreen ? .hidden : .automatic, for: .navigationBar)
+                    .statusBarHidden(fullScreen)
+                    .persistentSystemOverlays(fullScreen ? .hidden : .automatic)
+                    #endif
+                    .sheet(isPresented: $showingLinuxDisplay) {
+                        LinuxDisplaySheet()
+                    }
                     .sheet(item: Binding(get: { workspace.monitorRequest }, set: { workspace.monitorRequest = $0 })) { request in
                         ServerMonitorView(target: request.target)
                             #if os(iOS)
@@ -39,11 +59,18 @@ struct DetailView: View {
                             .presentationContentInteraction(.scrolls)
                             #endif
                     }
+                    .sheet(item: Binding(get: { workspace.tunnelRequest }, set: { workspace.tunnelRequest = $0 })) { request in
+                        TunnelSheet(target: request.target)
+                            #if os(iOS)
+                            .presentationDetents([.medium, .large])
+                            #endif
+                    }
                 } else {
                     WelcomeView(hosts: hosts, onConnect: onConnect, onNewHost: onNewHost, onOpenBrowser: onOpenBrowser)
                 }
             }
         }
+        .hotReloadable()
     }
 }
 
@@ -67,17 +94,25 @@ struct TerminalBackdrop: View {
 struct TerminalToolbar: ToolbarContent {
     let workspace: Workspace
     let tab: WorkspaceTab
+    @Binding var showingLinuxDisplay: Bool
+
+    private var isLinuxTab: Bool { tab.focusedPane?.target.isLinux == true }
 
     var body: some ToolbarContent {
         #if os(iOS)
         if UIDevice.current.userInterfaceIdiom == .phone {
-            if tab.browser == nil {
+            if tab.isTerminal {
                 ToolbarItem(placement: .primaryAction) { dictationButton }
+            }
+            if let screen = tab.vnc {
+                ToolbarItem(placement: .primaryAction) { VNCHomeButton(session: screen) }
+                ToolbarItem(placement: .primaryAction) { VNCKeyboardButton(session: screen) }
             }
             // One ⋯ menu instead of a row of buttons, so the title isn't squeezed.
             ToolbarItem(placement: .primaryAction) {
                 Menu {
-                    if tab.browser == nil { phoneTerminalItems }
+                    if tab.isTerminal { phoneTerminalItems }
+                    if let screen = tab.vnc { VNCMenuItems(session: screen) }
                     Button { _ = workspace.openBrowser() } label: { Label("新建浏览器标签页", systemImage: "globe") }
                     Divider()
                     Button(role: .destructive) { workspace.close(tab) } label: { Label("关闭标签页", systemImage: "xmark") }
@@ -87,16 +122,46 @@ struct TerminalToolbar: ToolbarContent {
             }
         } else {
             ToolbarItemGroup(placement: .primaryAction) {
-                if tab.browser == nil { terminalItems }
+                if tab.isTerminal { terminalItems }
+                if let screen = tab.vnc {
+                    VNCHomeButton(session: screen)
+                    VNCKeyboardButton(session: screen)
+                    VNCMenuItems(session: screen)
+                }
                 Button { workspace.close(tab) } label: { Label("关闭", systemImage: "xmark") }
             }
         }
         #else
         ToolbarItemGroup(placement: .primaryAction) {
-            if tab.browser == nil { terminalItems }
+            if tab.isTerminal { terminalItems }
+            if let screen = tab.vnc { VNCMenuItems(session: screen) }
         }
         #endif
     }
+
+    /// 把终端里选中的内容（没选中就取屏幕最后 40 行）开个会话交给 agent 排查。
+    @ViewBuilder
+    private var askAgentItem: some View {
+        #if os(iOS)
+        if let pane = tab.focusedPane {
+            Button { askAgent(about: pane) } label: {
+                Label("交给 agent", systemImage: "sparkles")
+            }
+        }
+        #endif
+    }
+
+    #if os(iOS)
+    private func askAgent(about pane: TerminalSession) {
+        guard let view = pane.terminalView as? ConchTerminalView, let text = view.contextForAgent() else { return }
+        let kind = UserDefaults.standard.string(forKey: "agent.lastKind").flatMap(AgentKind.init(rawValue:)) ?? .claude
+        let conversation = AgentHub.shared.start(target: pane.target, kind: kind, cwd: "~")
+        let prompt = String(localized: "我在终端里看到了这段内容（\(pane.target.title)），帮我看看是什么问题、怎么处理：")
+            + "\n\n```\n" + text + "\n```"
+        conversation.send(prompt)
+        NotificationCenter.default.post(name: .conchOpenAgentConversation, object: conversation.id)
+    }
+    #endif
 
     /// Opens the voice-input card over the focused pane.
     @ViewBuilder
@@ -106,6 +171,16 @@ struct TerminalToolbar: ToolbarContent {
                 Label("语音输入", systemImage: pane.isDictating ? "mic.fill" : "mic")
             }
             .disabled(pane.state != .connected && !pane.isDictating)
+        }
+    }
+
+    /// Opens local port forwarding for the focused pane's server.
+    @ViewBuilder
+    private var tunnelButton: some View {
+        if let pane = tab.focusedPane, pane.target.connectionProtocol.usesSSH {
+            Button { workspace.tunnelRequest = TunnelRequest(target: pane.target) } label: {
+                Label("端口转发", systemImage: "arrow.left.arrow.right")
+            }
         }
     }
 
@@ -121,13 +196,21 @@ struct TerminalToolbar: ToolbarContent {
 
     @ViewBuilder
     private var phoneTerminalItems: some View {
+        askAgentItem
         monitorButton
+        tunnelButton
+        if isLinuxTab {
+            Button { showingLinuxDisplay = true } label: { Label("图形画面", systemImage: "macwindow") }
+        }
         if let pane = tab.focusedPane {
             if pane.state.isActive {
                 Button { pane.disconnect() } label: { Label("断开连接", systemImage: "bolt.slash") }
             } else {
                 Button { pane.connect() } label: { Label("重新连接", systemImage: "arrow.clockwise") }
             }
+        }
+        if isLinuxTab, LinuxVM.shared.isRunning {
+            Button(role: .destructive) { LinuxVM.shared.stop() } label: { Label("停止 Linux", systemImage: "stop.circle") }
         }
         if tab.panes.count < Workspace.maxPanes, tab.focusedPane != nil {
             Button { workspace.split(tab, axis: .horizontal) } label: {
@@ -155,8 +238,14 @@ struct TerminalToolbar: ToolbarContent {
         }
         .disabled(tab.panes.count >= Workspace.maxPanes)
 
+        if isLinuxTab {
+            Button { showingLinuxDisplay = true } label: { Label("图形画面", systemImage: "macwindow") }
+        }
+
         dictationButton
+        askAgentItem
         monitorButton
+        tunnelButton
 
         if let pane = tab.focusedPane {
             if pane.state.isActive {
@@ -164,6 +253,9 @@ struct TerminalToolbar: ToolbarContent {
             } else {
                 Button { pane.connect() } label: { Label("重新连接", systemImage: "arrow.clockwise") }
             }
+        }
+        if isLinuxTab, LinuxVM.shared.isRunning {
+            Button(role: .destructive) { LinuxVM.shared.stop() } label: { Label("停止 Linux", systemImage: "stop.circle") }
         }
     }
 }
@@ -213,13 +305,14 @@ struct TabStrip: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
         }
+        .fixedSize(horizontal: false, vertical: true)
         #if os(macOS)
         .background(.bar)
         #else
         // Continuous with the navigation bar and the terminal below, like one page.
         .background(theme.chrome.canvasColor)
         #endif
-        .overlay(alignment: .bottom) { Divider() }
+        .overlay(alignment: .bottom) { Divider().opacity(0.4) }
     }
 }
 
@@ -239,12 +332,15 @@ struct TabChip: View {
             if let page = tab.browser {
                 BrowserTabIcon(page: page)
             } else {
-                StatusDot(state: tab.focusedPane?.state ?? .idle)
+                StatusDot(state: tab.connectionState)
             }
             Text(title)
                 .font(.callout)
                 .lineLimit(1)
                 .frame(maxWidth: 180)
+            if let status = tab.programStatus, status != .idle {
+                ProgramStatusGlyph(status: status)
+            }
             if tab.panes.count > 1 {
                 Text("\(tab.panes.count)")
                     .font(.caption2.monospacedDigit().weight(.semibold))
@@ -314,6 +410,32 @@ struct BrowserTabIcon: View {
         }
         .font(.system(size: 10, weight: .semibold))
         .frame(width: 12, height: 12)
+    }
+}
+
+/// OSC 7501 state from the program in a pane (working, done, blocked, failed).
+struct ProgramStatusGlyph: View {
+    let status: ProgramStatusSummary
+
+    var body: some View {
+        Group {
+            switch status {
+            case .working:
+                ProgressView()
+                    .controlSize(.mini)
+                    .scaleEffect(0.65)
+                    .frame(width: 12, height: 12)
+            case .done:
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+            case .error:
+                Image(systemName: "xmark.circle.fill").foregroundStyle(.red)
+            case .blocked:
+                Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange)
+            case .idle:
+                EmptyView()
+            }
+        }
+        .font(.system(size: 11))
     }
 }
 

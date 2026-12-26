@@ -9,6 +9,7 @@ struct ServerActions {
     var openNewTab: (Host) -> Void = { _ in }
     var openAgents: (Host?) -> Void = { _ in }
     var openBrowser: () -> Void = {}
+    var openLinux: () -> Void = {}
     var showTab: (WorkspaceTab) -> Void = { _ in }
 
     @MainActor func isOpen(_ host: Host) -> Bool {
@@ -45,7 +46,8 @@ struct ServersView: View {
             onDelete: delete,
             onOpenAgents: { actions.openAgents($0) },
             onShare: { sharingHost = $0 },
-            onOpenNewTab: actions.openNewTab
+            onOpenNewTab: actions.openNewTab,
+            onOpenLinux: actions.openLinux
         )
         .searchable(text: $search, prompt: String(localized: "搜索服务器"))
         .navigationTitle("服务器")
@@ -93,6 +95,7 @@ extension Host {
 /// other places to go. Settings (and the full server list) sit behind the menu
 /// button; the assistant is in the bottom bar, where the thumb is.
 struct HomeView: View {
+    @ObserveHotReload var hotReload  // 热重载：换入新代码后重算 body（HotReload.swift）
     let hosts: [Host]
     let onNewHost: () -> Void
     let onEdit: (Host) -> Void
@@ -202,6 +205,7 @@ struct HomeView: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 4)
         }
+        .hotReloadable()
     }
 
     private var header: some View {
@@ -218,15 +222,28 @@ struct HomeView: View {
         .frame(maxWidth: .infinity)
     }
 
-    /// The places that aren't a server: one row of equal tiles.
+    /// The places that aren't a server: equal-width tiles across one row.
     private var places: some View {
         HStack(spacing: 10) {
-            PlaceTile(title: String(localized: "AI 编程"), subtitle: "Claude · Codex") {
+            PlaceTile(title: String(localized: "AI 编程"), subtitle: "Freehand · Claude") {
                 Image(systemName: "chevron.left.forwardslash.chevron.right").font(.system(size: 15, weight: .semibold))
             } action: { actions.openAgents(nil) }
+            if LinuxVM.isSupported {
+                PlaceTile(title: "Linux", subtitle: linuxSubtitle) {
+                    Image(systemName: "terminal").font(.system(size: 15, weight: .semibold))
+                } action: { actions.openLinux() }
+            }
             PlaceTile(title: String(localized: "浏览器"), subtitle: String(localized: "网页")) {
                 Image(systemName: "globe").font(.system(size: 17, weight: .medium))
             } action: { actions.openBrowser() }
+        }
+    }
+
+    private var linuxSubtitle: String {
+        switch LinuxVM.shared.phase {
+        case .running: String(localized: "运行中")
+        case .booting, .installing: String(localized: "启动中…")
+        default: String(localized: "本机")
         }
     }
 
@@ -354,6 +371,8 @@ private struct OpenTabRow: View {
                             .foregroundStyle(.secondary)
                     }
                     StatusDot(state: pane.state)
+                } else if let screen = tab.vnc {
+                    StatusDot(state: screen.state)
                 }
             }
             .padding(.vertical, 2)
@@ -366,13 +385,15 @@ private struct OpenTabRow: View {
     private var icon: some View {
         if tab.browser != nil {
             PlaceIcon { Image(systemName: "globe").font(.system(size: 13, weight: .medium)) }
+        } else if tab.focusedPane?.target.isLinux == true {
+            PlaceIcon { Image(systemName: "terminal").font(.system(size: 13, weight: .medium)) }
         } else {
-            HostIcon(tint: host?.tint.color ?? .gray, size: 28)
+            HostIcon(tint: host?.tint.color ?? .gray, size: 28, symbol: tab.vnc == nil ? HostIcon.terminal : HostIcon.screen)
         }
     }
 
     private var host: Host? {
-        guard let id = tab.focusedPane?.target.hostID else { return nil }
+        guard let id = tab.hostID else { return nil }
         return hosts.first { $0.id == id }
     }
 }

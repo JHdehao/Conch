@@ -26,14 +26,30 @@ final class DeviceToolbox {
         self.confirm = confirm
     }
 
-    static let names: Set<String> = Set(specs.map(\.name))
+    private static let legacyNames: Set<String> = [
+        "schedule_notification", "list_notifications",
+        "calendar_events", "create_calendar_event",
+        "create_reminder", "complete_reminder",
+        "speak", "set_brightness", "flashlight",
+    ]
+
+    static let names: Set<String> = Set(specs.map(\.name)).union(legacyNames)
 
     static let specs: [ToolSpec] = {
-        var specs = [
-            ToolSpec(name: "device_status", description: "查看本机状态：设备型号、系统版本、电量和充电状态、低电量模式、发热情况、存储空间、内存、网络类型、屏幕亮度、当前时间和时区。", schema: [
+        let controlActions: [JSONValue]
+        let controlDesc: String
+        #if os(iOS)
+        controlActions = ["speak", "brightness", "flashlight"]
+        controlDesc = "设备控制：speak 语音朗读（text, language?）；brightness 调亮度（level 0–1）；flashlight 手电筒（on, level? 0.1–1）。"
+        #else
+        controlActions = ["speak"]
+        controlDesc = "设备控制：speak 语音朗读（text, language?）。"
+        #endif
+        return [
+            ToolSpec(name: "device_status", description: "查看本机状态：型号、系统、电量、发热、存储、内存、网络、亮度、当前时间与时区。", schema: [
                 "type": "object", "properties": [:],
             ]),
-            ToolSpec(name: "clipboard", description: "读取或写入剪贴板。action=get 读取，action=set 写入 text。", schema: [
+            ToolSpec(name: "clipboard", description: "读写剪贴板：action=get 读取，action=set 写入 text。", schema: [
                 "type": "object",
                 "properties": [
                     "action": ["type": "string", "enum": ["get", "set"]],
@@ -41,97 +57,76 @@ final class DeviceToolbox {
                 ],
                 "required": ["action"],
             ]),
-            ToolSpec(name: "run_shortcut", description: "运行用户在“快捷指令”App 里的某个快捷指令（会请用户确认）。开关 Wi‑Fi、蓝牙、专注模式、低电量模式、调音量、切换深色模式等系统设置，都通过用户自己的快捷指令完成；如果用户还没有对应的快捷指令，告诉他怎么在“快捷指令”App 里建一个。", schema: [
+            ToolSpec(name: "run_shortcut", description: "运行“快捷指令”App 中的快捷指令（需确认），用于开关 Wi-Fi/蓝牙/专注/深色模式/音量等。", schema: [
                 "type": "object",
                 "properties": [
-                    "name": ["type": "string", "description": "快捷指令的名称，必须与 App 里的完全一致"],
-                    "input": ["type": "string", "description": "传给快捷指令的文本输入，可选"],
+                    "name": ["type": "string", "description": "快捷指令精确名称"],
+                    "input": ["type": "string", "description": "可选文本输入"],
                 ],
                 "required": ["name"],
             ]),
-            ToolSpec(name: "open_url", description: "用系统打开链接（会请用户确认）：网页、tel: 打电话、sms: 发短信、mailto: 写邮件、maps: 地图导航等。", schema: [
+            ToolSpec(name: "open_url", description: "用系统打开链接（需确认）：网页、tel:、sms:、mailto:、maps: 等。", schema: [
                 "type": "object", "properties": ["url": ["type": "string"]], "required": ["url"],
             ]),
             ToolSpec(name: "open_settings", description: platformSettingsDescription, schema: [
                 "type": "object",
                 "properties": ["pane": ["type": "string", "enum": .array(settingsPanes.map { .string($0.key) })]],
             ]),
-            ToolSpec(name: "schedule_notification", description: "在指定时间或若干秒后发一条本地通知提醒用户。", schema: [
+            ToolSpec(name: "notifications", description: "本地提醒通知：action=schedule 定时发通知（title, body?, after_seconds 或 at ISO 8601）；list 列出未触发通知；cancel_all 全部取消。", schema: [
                 "type": "object",
                 "properties": [
+                    "action": ["type": "string", "enum": ["schedule", "list", "cancel_all"]],
                     "title": ["type": "string"],
                     "body": ["type": "string"],
-                    "after_seconds": ["type": "integer", "description": "多少秒后提醒"],
-                    "at": ["type": "string", "description": "提醒时间，ISO 8601 格式，如 2026-09-27T08:30:00+08:00；与 after_seconds 二选一"],
+                    "after_seconds": ["type": "integer"],
+                    "at": ["type": "string", "description": "ISO 8601 时间"],
                 ],
-                "required": ["title"],
+                "required": ["action"],
             ]),
-            ToolSpec(name: "list_notifications", description: "列出还没触发的提醒通知；cancel_all=true 时全部取消。", schema: [
-                "type": "object", "properties": ["cancel_all": ["type": "boolean"]],
-            ]),
-            ToolSpec(name: "calendar_events", description: "查看日历里的日程。", schema: [
+            ToolSpec(name: "calendar", description: "日历日程：action=list 查看（from ISO 8601?, days 1–31?）；create 新建（需确认：title, start, end?, location?, notes?, alert_minutes_before?）。", schema: [
                 "type": "object",
                 "properties": [
-                    "from": ["type": "string", "description": "开始日期 ISO 8601，默认今天 0 点"],
-                    "days": ["type": "integer", "description": "查看多少天，默认 1，最多 31"],
-                ],
-            ]),
-            ToolSpec(name: "create_calendar_event", description: "在日历里新建日程（会请用户确认）。", schema: [
-                "type": "object",
-                "properties": [
+                    "action": ["type": "string", "enum": ["list", "create"]],
+                    "from": ["type": "string"],
+                    "days": ["type": "integer"],
                     "title": ["type": "string"],
                     "start": ["type": "string", "description": "ISO 8601"],
-                    "end": ["type": "string", "description": "ISO 8601，默认开始后 1 小时"],
+                    "end": ["type": "string", "description": "ISO 8601"],
                     "location": ["type": "string"],
                     "notes": ["type": "string"],
                     "alert_minutes_before": ["type": "integer"],
                 ],
-                "required": ["title", "start"],
+                "required": ["action"],
             ]),
-            ToolSpec(name: "reminders", description: "查看“提醒事项”里未完成的事项。", schema: [
-                "type": "object", "properties": ["list": ["type": "string", "description": "列表名称，可选"]],
-            ]),
-            ToolSpec(name: "create_reminder", description: "新建一条提醒事项（会请用户确认）。", schema: [
+            ToolSpec(name: "reminders", description: "提醒事项：action=list 查看（list?）；create 新建（需确认：title, due?, notes?, list?）；complete 标记完成（title）。", schema: [
                 "type": "object",
                 "properties": [
+                    "action": ["type": "string", "enum": ["list", "create", "complete"]],
                     "title": ["type": "string"],
-                    "due": ["type": "string", "description": "到期时间 ISO 8601，可选；有到期时间时会按时提醒"],
+                    "due": ["type": "string", "description": "ISO 8601"],
                     "notes": ["type": "string"],
                     "list": ["type": "string"],
                 ],
-                "required": ["title"],
+                "required": ["action"],
             ]),
-            ToolSpec(name: "complete_reminder", description: "把一条提醒事项标记为完成。", schema: [
-                "type": "object", "properties": ["title": ["type": "string"]], "required": ["title"],
-            ]),
-            ToolSpec(name: "search_contacts", description: "按姓名搜索通讯录，返回电话和邮箱（会请用户确认）。", schema: [
+            ToolSpec(name: "search_contacts", description: "按姓名搜索通讯录（需确认），返回电话和邮箱。", schema: [
                 "type": "object", "properties": ["name": ["type": "string"]], "required": ["name"],
             ]),
             ToolSpec(name: "current_location", description: "获取当前位置（经纬度和大致地址）。", schema: [
                 "type": "object", "properties": [:],
             ]),
-            ToolSpec(name: "speak", description: "用语音朗读一段文字。", schema: [
+            ToolSpec(name: "device_control", description: controlDesc, schema: [
                 "type": "object",
                 "properties": [
+                    "action": ["type": "string", "enum": .array(controlActions)],
                     "text": ["type": "string"],
-                    "language": ["type": "string", "description": "如 zh-CN、en-US，默认跟随文字"],
+                    "language": ["type": "string"],
+                    "level": ["type": "number"],
+                    "on": ["type": "boolean"],
                 ],
-                "required": ["text"],
+                "required": ["action"],
             ]),
         ]
-        #if os(iOS)
-        specs += [
-            ToolSpec(name: "set_brightness", description: "调节屏幕亮度（0 到 1）。", schema: [
-                "type": "object", "properties": ["level": ["type": "number"]], "required": ["level"],
-            ]),
-            ToolSpec(name: "flashlight", description: "打开或关闭手电筒，level 为亮度 0.1 到 1。", schema: [
-                "type": "object",
-                "properties": ["on": ["type": "boolean"], "level": ["type": "number"]],
-                "required": ["on"],
-            ]),
-        ]
-        #endif
-        return specs
     }()
 
     static func activityLabel(for call: ToolCall) -> String? {
@@ -141,11 +136,32 @@ final class DeviceToolbox {
         case "run_shortcut": String(localized: "运行快捷指令：\(call.input["name"]?.string ?? "")")
         case "open_url": String(localized: "打开 \(call.input["url"]?.string ?? "")")
         case "open_settings": String(localized: "打开系统设置")
+        case "notifications":
+            switch call.input["action"]?.string {
+            case "schedule": String(localized: "设置提醒：\(call.input["title"]?.string ?? "")")
+            case "cancel_all": String(localized: "取消全部提醒通知")
+            default: String(localized: "查看提醒通知")
+            }
+        case "calendar":
+            call.input["action"]?.string == "create"
+                ? String(localized: "新建日程：\(call.input["title"]?.string ?? "")")
+                : String(localized: "查看日程")
+        case "reminders":
+            switch call.input["action"]?.string {
+            case "create": String(localized: "新建提醒事项：\(call.input["title"]?.string ?? "")")
+            case "complete": String(localized: "完成提醒事项：\(call.input["title"]?.string ?? "")")
+            default: String(localized: "查看提醒事项")
+            }
+        case "device_control":
+            switch call.input["action"]?.string {
+            case "brightness": String(localized: "调节亮度")
+            case "flashlight": call.input["on"]?.bool == true ? String(localized: "打开手电筒") : String(localized: "关闭手电筒")
+            default: String(localized: "朗读")
+            }
         case "schedule_notification": String(localized: "设置提醒：\(call.input["title"]?.string ?? "")")
         case "list_notifications": String(localized: "查看提醒通知")
         case "calendar_events": String(localized: "查看日程")
         case "create_calendar_event": String(localized: "新建日程：\(call.input["title"]?.string ?? "")")
-        case "reminders": String(localized: "查看提醒事项")
         case "create_reminder": String(localized: "新建提醒事项：\(call.input["title"]?.string ?? "")")
         case "complete_reminder": String(localized: "完成提醒事项：\(call.input["title"]?.string ?? "")")
         case "search_contacts": String(localized: "搜索联系人：\(call.input["name"]?.string ?? "")")
@@ -169,11 +185,34 @@ final class DeviceToolbox {
         case "run_shortcut": return try await runShortcut(input)
         case "open_url": return try await openURL(input)
         case "open_settings": return try openSettings(input)
+        case "notifications":
+            switch input["action"]?.string {
+            case "schedule": return try await scheduleNotification(input)
+            case "cancel_all": return await listNotifications(["cancel_all": true])
+            default: return await listNotifications(input)
+            }
+        case "calendar":
+            if input["action"]?.string == "create" { return try await createEvent(input) }
+            return try await calendarEvents(input)
+        case "reminders":
+            switch input["action"]?.string {
+            case "create": return try await createReminder(input)
+            case "complete": return try await completeReminder(input)
+            default: return try await reminders(input)
+            }
+        case "device_control":
+            switch input["action"]?.string {
+            case "speak": return speak(input)
+            #if os(iOS)
+            case "brightness": return try setBrightness(input)
+            case "flashlight": return try flashlight(input)
+            #endif
+            default: throw ToolError("未知的设备控制动作：\(input["action"]?.string ?? "")")
+            }
         case "schedule_notification": return try await scheduleNotification(input)
         case "list_notifications": return await listNotifications(input)
         case "calendar_events": return try await calendarEvents(input)
         case "create_calendar_event": return try await createEvent(input)
-        case "reminders": return try await reminders(input)
         case "create_reminder": return try await createReminder(input)
         case "complete_reminder": return try await completeReminder(input)
         case "search_contacts": return try await searchContacts(input)

@@ -165,8 +165,8 @@ extension AgentToolbox {
             throw ToolError("文件超过 1 GB")
         }
         try FileManager.default.createDirectory(at: local.deletingLastPathComponent(), withIntermediateDirectories: true)
-        // Written next to the target and moved into place, so a failed download leaves nothing half-done.
-        let partial = local.deletingLastPathComponent().appending(path: ".\(local.lastPathComponent).conch-partial")
+        // Written next to the target with a unique temp name so concurrent downloads never clobber each other.
+        let partial = local.deletingLastPathComponent().appending(path: ".\(local.lastPathComponent).\(UUID().uuidString.prefix(8)).conch-partial")
         FileManager.default.createFile(atPath: partial.path, contents: nil)
         let handle = try FileHandle(forWritingTo: partial)
         var offset: UInt64 = 0

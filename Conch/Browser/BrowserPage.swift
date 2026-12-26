@@ -35,6 +35,9 @@ final class BrowserPage: Identifiable {
     private(set) var dialog: BrowserDialog?
     /// What the assistant is doing here right now; drives the on-page indicator.
     var agentActivity: String?
+    /// The element the person just pointed at (Design-mode style picking).
+    private(set) var picked: BrowserPick?
+    @ObservationIgnored private var pickHandler: PickMessageHandler?
     let translator: PageTranslator
 
     @ObservationIgnored private var observations: [NSKeyValueObservation] = []
@@ -55,10 +58,14 @@ final class BrowserPage: Identifiable {
         configuration.websiteDataStore = .default()
         configuration.applicationNameForUserAgent = Self.safariToken
         configuration.userContentController.add(TranslateMessageHandler(translator), contentWorld: Self.world, name: PageTranslator.messageName)
+        let pickHandler = PickMessageHandler()
+        configuration.userContentController.add(pickHandler, contentWorld: Self.world, name: "conchPick")
         #if os(iOS)
         configuration.allowsInlineMediaPlayback = true
         #endif
         webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 600), configuration: configuration)
+        pickHandler.page = self
+        self.pickHandler = pickHandler
         webView.allowsBackForwardNavigationGestures = true
         webView.isInspectable = true
         translator.webView = webView
@@ -103,6 +110,87 @@ final class BrowserPage: Identifiable {
     var isBlank: Bool { url == nil || url?.absoluteString == "about:blank" }
 
     // MARK: Navigation
+
+    // MARK: Picking an element (Design mode)
+
+    /// Starts the in-page picker: hover highlights, a tap reports the element.
+    func startPicking() {
+        webView.evaluateJavaScript(Self.pickerScript, in: nil, in: Self.world) { _ in }
+    }
+
+    func stopPicking() {
+        webView.evaluateJavaScript("window.__conchPicker && window.__conchPicker.stop();", in: nil, in: Self.world) { _ in }
+    }
+
+    func clearPick() { picked = nil }
+
+    fileprivate func receive(_ pick: BrowserPick) { picked = pick }
+
+    /// Injected into the page's isolated world: highlight on hover, report on tap.
+    private static let pickerScript = #"""
+    (function () {
+      if (window.__conchPicker) { window.__conchPicker.stop(); }
+      var hl = document.createElement('div');
+      hl.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;border:2px solid #0A84FF;background:rgba(10,132,255,0.12);border-radius:2px;';
+      document.documentElement.appendChild(hl);
+      var style = document.createElement('style');
+      style.textContent = '*{cursor:crosshair !important}';
+      document.documentElement.appendChild(style);
+      function selector(el) {
+        if (!(el instanceof Element)) return '';
+        if (el.id) return '#' + el.id;
+        var parts = [];
+        while (el && el.nodeType === 1 && el !== document.body) {
+          var name = el.nodeName.toLowerCase();
+          if (el.id) { parts.unshift('#' + el.id); break; }
+          var parent = el.parentNode, index = 1;
+          if (parent) {
+            for (var i = 0; i < parent.children.length; i++) {
+              if (parent.children[i] === el) { index = i + 1; break; }
+            }
+          }
+          parts.unshift(name + ':nth-child(' + index + ')');
+          el = parent;
+        }
+        return parts.join(' > ');
+      }
+      function move(e) {
+        var r = e.target.getBoundingClientRect();
+        hl.style.left = r.left + 'px'; hl.style.top = r.top + 'px';
+        hl.style.width = r.width + 'px'; hl.style.height = r.height + 'px';
+      }
+      function pick(e) {
+        e.preventDefault(); e.stopPropagation();
+        var el = e.target;
+        var cs = getComputedStyle(el);
+        var out = {
+          selector: selector(el),
+          tag: el.nodeName.toLowerCase(),
+          text: (el.innerText || '').trim().slice(0, 300),
+          html: (el.outerHTML || '').slice(0, 2000),
+          style: ['font: ' + cs.fontSize + ' ' + cs.fontFamily,
+                  'color: ' + cs.color,
+                  'background: ' + cs.backgroundColor,
+                  'padding: ' + cs.padding,
+                  'margin: ' + cs.margin,
+                  'border-radius: ' + cs.borderRadius,
+                  'display: ' + cs.display].join('\n'),
+          url: location.href
+        };
+        stop();
+        window.webkit.messageHandlers.conchPick.postMessage(out);
+      }
+      function stop() {
+        document.removeEventListener('mousemove', move, true);
+        document.removeEventListener('click', pick, true);
+        hl.remove(); style.remove();
+        delete window.__conchPicker;
+      }
+      document.addEventListener('mousemove', move, true);
+      document.addEventListener('click', pick, true);
+      window.__conchPicker = { stop: stop };
+    })();
+    """#
 
     func load(_ input: String) {
         guard let url = Self.url(from: input) else { return }
@@ -423,5 +511,34 @@ enum SearchEngine: String, CaseIterable, Identifiable {
         var components = URLComponents(string: base)
         components?.queryItems = [URLQueryItem(name: parameter, value: query)]
         return components?.url
+    }
+}
+
+/// One element picked in the browser: enough to find it again and to describe it.
+struct BrowserPick: Identifiable, Equatable {
+    let id = UUID()
+    let selector: String
+    let tag: String
+    let text: String
+    let html: String
+    let style: String
+    let url: String
+}
+
+/// Receives the picker's message from the page's isolated world.
+final class PickMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var page: BrowserPage?
+
+    @MainActor
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let body = message.body as? [String: Any] else { return }
+        page?.receive(BrowserPick(
+            selector: body["selector"] as? String ?? "",
+            tag: body["tag"] as? String ?? "",
+            text: body["text"] as? String ?? "",
+            html: body["html"] as? String ?? "",
+            style: body["style"] as? String ?? "",
+            url: body["url"] as? String ?? ""
+        ))
     }
 }

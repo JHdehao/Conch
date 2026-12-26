@@ -12,3 +12,11 @@ xcuserdata/
 
 # libtailscale's own upstream history (the checkout is kept as plain files; see vendor/libtailscale/UPSTREAM)
 vendor/.libtailscale-upstream.git/
+
+# Rust desktop build artifacts
+desktop/target/
+
+# Local tooling / index files
+.spannercg/
+spannercg.json
+.claude/

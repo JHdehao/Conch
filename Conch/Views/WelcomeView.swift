@@ -6,6 +6,7 @@ struct WelcomeView: View {
     let onNewHost: () -> Void
     let onOpenBrowser: () -> Void
 
+    @ObserveHotReload var hotReload  // 热重载：换入新代码后重算 body（HotReload.swift）
     @Environment(\.serverActions) private var actions
 
     var body: some View {
@@ -30,6 +31,11 @@ struct WelcomeView: View {
                     .buttonStyle(.borderedProminent)
                     Button { actions.openAgents(nil) } label: {
                         Label("AI 编程", systemImage: "chevron.left.forwardslash.chevron.right")
+                    }
+                    if LinuxVM.isSupported {
+                        Button(action: actions.openLinux) {
+                            Label("Linux", systemImage: "terminal")
+                        }
                     }
                     Button(action: onOpenBrowser) {
                         Label("浏览器", systemImage: "globe")
@@ -58,6 +64,7 @@ struct WelcomeView: View {
             .frame(maxWidth: .infinity)
         }
         .background(WelcomeBackground())
+        .hotReloadable()
     }
 }
 
@@ -86,7 +93,7 @@ private struct RecentHostCard: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                HostIcon(tint: host.tint.color, size: 36)
+                HostIcon(host: host, size: 36)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(host.displayName)
                         .font(.headline)
