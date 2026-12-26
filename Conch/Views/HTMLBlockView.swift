@@ -48,9 +48,15 @@ struct HTMLBlock: View {
                 .accessibilityLabel("全屏查看")
                 .padding(8)
             }
+            #if os(iOS)
             .fullScreenCover(isPresented: $showingFullScreen) {
                 FullScreenHTMLSheet(title: "HTML 预览", content: .inlineHTML(html))
             }
+            #else
+            .sheet(isPresented: $showingFullScreen) {
+                FullScreenHTMLSheet(title: "HTML 预览", content: .inlineHTML(html))
+            }
+            #endif
             .hotReloadable()
     }
 }
@@ -181,6 +187,7 @@ struct InlineHTMLCard: View {
             .allowsHitTesting(false)
         }
         .task(id: taskID) { await load(forceRedownload: false) }
+        #if os(iOS)
         .fullScreenCover(isPresented: $showingFullScreen) {
             if let localURL {
                 FullScreenHTMLSheet(title: title, content: .fileURL(localURL)) {
@@ -188,6 +195,15 @@ struct InlineHTMLCard: View {
                 }
             }
         }
+        #else
+        .sheet(isPresented: $showingFullScreen) {
+            if let localURL {
+                FullScreenHTMLSheet(title: title, content: .fileURL(localURL)) {
+                    await refresh()
+                }
+            }
+        }
+        #endif
     }
 
     private func overlayButton(systemName: String, label: String, action: @escaping () -> Void) -> some View {
@@ -582,10 +598,12 @@ extension HTMLWebView {
 
         private func apply(_ raw: CGFloat) {
             let clamped = min(max(raw.rounded(.up), 1), maxHeight)
+            #if os(iOS)
             // 超高页面改为气泡内滚动，那时才允许页面自己接手势。
             let tall = raw > maxHeight + 1
             webView?.scrollView.isScrollEnabled = tall
             webView?.isUserInteractionEnabled = tall
+            #endif
             guard abs(clamped - height.wrappedValue) > 0.5 else { return }
             height.wrappedValue = clamped
         }

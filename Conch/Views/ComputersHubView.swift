@@ -233,11 +233,19 @@ struct ComputersHubView: View {
         .sheet(item: $configuringTailRemoteHost) { host in
             TailRemoteConfigSheet(host: host)
         }
+        #if os(iOS)
         .fullScreenCover(item: $activeTailRemote) { target in
             TailRemoteView(hostName: target.hostName, config: target.config) {
                 activeTailRemote = nil
             }
         }
+        #else
+        .sheet(item: $activeTailRemote) { target in
+            TailRemoteView(hostName: target.hostName, config: target.config) {
+                activeTailRemote = nil
+            }
+        }
+        #endif
         .hotReloadable()
     }
 

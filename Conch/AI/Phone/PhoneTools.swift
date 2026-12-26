@@ -38,7 +38,9 @@ final class PhoneToolbox {
 
     init(confirm: @escaping (ConfirmationRequest) async -> Bool) {
         self.confirm = confirm
+        #if os(iOS)
         BackgroundKeeper.shared.register { Date.now.timeIntervalSince(PhoneToolbox.lastUse) < 180 || WDALauncher.isRunning }
+        #endif
     }
 
     struct ToolError: LocalizedError {
@@ -131,9 +133,11 @@ final class PhoneToolbox {
         let app = try? await activeApp()
         var lines = [ready ? "\(runnerName) 在运行，可以操控这台 iPhone。" : "\(runnerName) 有响应但还没就绪，稍等再试。"]
         if let app { lines.append("前台 App：\(app)") }
+        #if os(iOS)
         if !BackgroundKeeper.shared.isEnabled {
             lines.append("注意：Conch 的后台保活没开。操控别的 App 时 Conch 会进后台，约 30 秒后被 iOS 暂停，长任务会中断；可以请用户在设置里打开后台保活。")
         }
+        #endif
         return lines.joined(separator: "\n")
     }
 

@@ -100,7 +100,6 @@ enum AgentNotifier {
         UNUserNotificationCenter.current().setBadgeCount(count) { _ in }
     }
 }
-#endif
 
 /// 点「agent 在等你」的通知：回到 App 并打开那个对话。
 final class AgentNotifierDelegate: NSObject, UNUserNotificationCenterDelegate {
@@ -120,3 +119,4 @@ final class AgentNotifierDelegate: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 }
+#endif

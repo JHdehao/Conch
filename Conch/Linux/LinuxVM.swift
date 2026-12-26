@@ -59,7 +59,9 @@ final class LinuxVM {
     @ObservationIgnored private var stopRequested = false
     /// 基础镜像下载进度（0…1），未在下载时为 nil。
     private(set) var downloadProgress: Double?
+    #if os(iOS) && canImport(KernariumLoader)
     @ObservationIgnored private var sshForwarder: LinuxSSHForwarder?
+    #endif
     @ObservationIgnored private var lifecycleObservers: [NSObjectProtocol] = []
     @ObservationIgnored private var lastHostManifest: [String: FileStamp] = [:]
     @ObservationIgnored private var lastGuestManifest: [String: FileStamp] = [:]

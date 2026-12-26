@@ -233,7 +233,11 @@ struct AttachmentGallery: View {
         }
         .frame(maxWidth: .infinity, alignment: alignsRight ? .trailing : .leading)
         .conchQuickLook($preview)
+        #if os(iOS)
         .fullScreenCover(item: $playback) { VideoSheet(url: $0.url) }
+        #else
+        .sheet(item: $playback) { VideoSheet(url: $0.url) }
+        #endif
     }
 
     private func button<Label: View>(for attachment: Attachment, @ViewBuilder label: () -> Label) -> some View {
@@ -371,15 +375,19 @@ struct VideoSheet: View {
             .accessibilityLabel("关闭")
         }
         .onAppear {
+            #if os(iOS)
             // 视频播放器要压过静音拨片，和系统播放器一致。
             let session = AVAudioSession.sharedInstance()
             try? session.setCategory(.playback, mode: .moviePlayback)
             try? session.setActive(true)
+            #endif
             player.play()
         }
         .onDisappear {
             player.pause()
+            #if os(iOS)
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            #endif
         }
     }
 }

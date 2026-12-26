@@ -113,10 +113,12 @@ struct InlineAudioCard: View {
             player.pause()
             isPlaying = false
         } else {
+            #if os(iOS)
             // 静音拨片打开也能出声，和系统播放器一致。
             let session = AVAudioSession.sharedInstance()
             try? session.setCategory(.playback, mode: .default)
             try? session.setActive(true)
+            #endif
             if duration > 0, current >= duration - 0.05 {
                 player.seek(to: .zero)
                 current = 0
