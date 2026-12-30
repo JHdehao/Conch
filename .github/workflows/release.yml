@@ -1,11 +1,8 @@
 name: Release (All Platforms)
 
-# 打版本 Tag（例如 git tag v0.2.0 && git push origin v0.2.0）或手动触发时，
-# 统一构建全部 7 个平台并发布至 GitHub Release。
+# 备用云构建：正式发布走本地 `tools/release-local.sh`（见 docs/LOCAL_RELEASE.md），
+# 避免 tag push 自动触发 Actions 与本地发布竞争；仅保留手动触发兜底。
 on:
-  push:
-    tags:
-      - 'v*'
   workflow_dispatch:
     inputs:
       tag:

@@ -81,9 +81,9 @@ Conch is an **iOS-first** cross-device coding-agent workspace and SSH/Mosh clien
 
 ### iOS
 
-Conch is not on the App Store. Tagged releases (`v*`) automatically build all platforms and publish an **unsigned IPA** (`Conch-unsigned.ipa`) and macOS app (`Conch-macOS-arm64.zip`) to [Releases](../../releases); sign and install the IPA with [SideStore](https://sidestore.io), [AltStore](https://altstore.io), or any sideloading tool with your own Apple ID.
+Conch is not on the App Store. Releases are built locally with [`tools/release-local.sh`](tools/release-local.sh) (see [docs/LOCAL_RELEASE.md](docs/LOCAL_RELEASE.md)) and publish an **unsigned IPA** (`Conch-unsigned.ipa`) and macOS app (`Conch-macOS-arm64.zip`) to [Releases](../../releases); sign and install the IPA with [SideStore](https://sidestore.io), [AltStore](https://altstore.io), or any sideloading tool with your own Apple ID.
 
-1. Download `Conch-unsigned.ipa` from [Releases](../../releases) (or trigger `Build Apple Apps` manually in [Actions](../../actions)).
+1. Download `Conch-unsigned.ipa` from [Releases](../../releases) (or build it locally with `tools/release-local.sh`, see [docs/LOCAL_RELEASE.md](docs/LOCAL_RELEASE.md)).
 2. Open it with SideStore / AltStore.
 
 Free Apple IDs re-sign every 7 days; Live Activities work, remote push does not.
@@ -162,6 +162,6 @@ Conch 是一个以 **iPhone 原生客户端为主力**、可选配轻量桌面�
 
 - **iOS & macOS 原生 App**：从 [Releases](../../releases) 下载无签名 `Conch-unsigned.ipa`（SideStore / AltStore 自签）或 `Conch-macOS-arm64.zip`；或用 Xcode 26 打开 `Conch.xcodeproj` 选择自己的 Team 编译。
 - **全平台桌面端 / 无头服务（Linux / macOS / Windows）**：从 [Releases](../../releases) 直接下载对应平台预编译包，或进入 [`desktop/`](desktop/README.md) 执行 `cargo build --release` 编译单文件二进制，详细用法与 `systemd --user` 配置见 [`desktop/README.md`](desktop/README.md)。
-- **发版说明**：日常 `push main` 仅运行轻量单测；打版本标签（如 `git tag v0.2.0 && git push origin v0.2.0`）自动构建全部 7 个平台并发布到 GitHub Release。
+- **发版说明**：日常 `push main` 仅运行轻量单测；正式发布在本地运行 `tools/release-local.sh vX.Y.Z` 编译并上传 GitHub Release（详见 [`docs/LOCAL_RELEASE.md`](docs/LOCAL_RELEASE.md)），GitHub Actions 发布工作流仅保留手动触发作为备用。
 
 许可证：[GPL-3.0](LICENSE)。
