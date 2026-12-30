@@ -59,6 +59,8 @@ struct FreehandDriver: AgentDriver {
             info = json.loads((proc.stdout or "").strip().splitlines()[-1])
             url = info.get("url") or ""
             parsed = urllib.parse.urlsplit(url)
+            if parsed.scheme != "http" or (parsed.hostname or "") not in ("127.0.0.1", "localhost", "::1") or parsed.port is None or not (1 <= parsed.port <= 65535):
+                fallback_cli()
             token = urllib.parse.parse_qs(parsed.query).get("token", [""])[0]
             if not token:
                 st = json.load(open(os.path.expanduser("~/.freehand/web.json")))
@@ -70,6 +72,13 @@ struct FreehandDriver: AgentDriver {
         except Exception:
             fallback_cli()
 
+        class _NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                return None
+
+        # 禁用系统代理与自动重定向，避免 Bearer 令牌经代理或 30x 跨主机外泄
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+
         def api_post(path, body):
             req = urllib.request.Request(
                 base + path,
@@ -80,7 +89,7 @@ struct FreehandDriver: AgentDriver {
                     "Content-Type": "application/json",
                 },
             )
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with opener.open(req, timeout=30) as resp:
                 return json.loads(resp.read() or b"{}")
 
         # 2. 新建或复用同一 daemon 里的 session
@@ -111,7 +120,7 @@ struct FreehandDriver: AgentDriver {
         signal.signal(signal.SIGINT, handle_term)
 
         # 3. 先建立 SSE 订阅流，再 POST /message，确保不错过首包事件
-        conn = http.client.HTTPConnection(host, port, timeout=None)
+        conn = http.client.HTTPConnection(host, port, timeout=300)
         conn.request("GET", f"/api/sessions/{sid}/events", headers={
             "Authorization": f"Bearer {token}",
             "Accept": "text/event-stream",
@@ -122,9 +131,15 @@ struct FreehandDriver: AgentDriver {
 
         sent_msg = False
         saw_activity = False
+        completed = False
         try:
             while True:
-                raw = resp.readline()
+                try:
+                    raw = resp.readline()
+                except Exception as exc:
+                    print(json.dumps({"type": "result", "status": "error", "error": f"读取事件流失败：{exc}"}, ensure_ascii=False), flush=True)
+                    completed = True
+                    break
                 if not raw:
                     break
                 line = raw.decode("utf-8", errors="replace").strip()
@@ -141,7 +156,12 @@ struct FreehandDriver: AgentDriver {
                 if et == "hello":
                     if not sent_msg:
                         sent_msg = True
-                        api_post(f"/api/sessions/{sid}/message", {"text": prompt, "mode": "steer"})
+                        try:
+                            api_post(f"/api/sessions/{sid}/message", {"text": prompt, "mode": "steer"})
+                        except Exception as exc:
+                            print(json.dumps({"type": "result", "status": "error", "error": f"发送消息失败：{exc}"}, ensure_ascii=False), flush=True)
+                            completed = True
+                            break
                     continue
                 if et in ("model_call", "text", "reasoning", "tool_start", "tool_end", "retry", "compaction_start", "compaction", "compaction_failed"):
                     saw_activity = True
@@ -150,14 +170,21 @@ struct FreehandDriver: AgentDriver {
                     status = ev.get("status") or "replied"
                     err = ev.get("summary") or "" if status == "error" else ""
                     print(json.dumps({"type": "result", "status": status, "error": err}, ensure_ascii=False), flush=True)
+                    completed = True
                     break
                 elif et == "idle" and saw_activity:
                     err = ev.get("problem") or ""
                     print(json.dumps({"type": "result", "status": "error" if err else "ok", "error": err}, ensure_ascii=False), flush=True)
+                    completed = True
                     break
+        except Exception as exc:
+            print(json.dumps({"type": "result", "status": "error", "error": str(exc)}, ensure_ascii=False), flush=True)
+            completed = True
         finally:
             try: conn.close()
             except Exception: pass
+        if not completed:
+            print(json.dumps({"type": "result", "status": "error", "error": "Freehand 后台事件流意外断开"}, ensure_ascii=False), flush=True)
         """
         let bridgeB64 = Data(bridge.utf8).base64EncodedString()
         return "python3 -u -c \"import base64,sys;exec(base64.b64decode(sys.argv[1]).decode())\" \(ShellQuoting.quote(bridgeB64)) \(ShellQuoting.quote(payloadB64))"

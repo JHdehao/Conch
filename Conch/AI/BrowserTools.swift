@@ -186,11 +186,11 @@ final class BrowserToolbox {
         case "browser_find": return try await find(page, input)
         case "browser_click": return try await click(page, input, label: label)
         case "browser_type": return try await type(page, input, label: label)
-        case "browser_select": return try await select(page, input)
+        case "browser_select": return try await select(page, input, label: label)
         case "browser_scroll": return try await scroll(page, input)
         case "browser_press_key": return try await pressKey(page, input, label: label)
         case "browser_navigate": return try await navigate(page, input)
-        case "browser_dialog": return try await answerDialog(page, input)
+        case "browser_dialog": return try await answerDialog(page, input, label: label)
         case "browser_run_js": return try await runJS(page, input, label: label)
         default: throw ToolError("没有这个工具：\(name)")
         }
@@ -399,8 +399,8 @@ final class BrowserToolbox {
         "submit", "confirm", "sign", "authorize", "unsubscribe", "deactivate", "donate", "agree", "accept",
     ]
 
-    /// Links only navigate, so only the ones that clearly act are treated as risky.
-    private nonisolated static let riskyLinkWords = ["支付", "付款", "删除", "移除", "注销", "退订", "取消订阅", "pay", "delete", "remove", "unsubscribe", "deactivate"]
+    /// Links can also trigger payment/submit/send flows, so they use the full risk word list too.
+    private nonisolated static let riskyLinkWords = riskyWords
 
     static func isRisky(_ text: String, words: [String] = riskyWords) -> Bool {
         let text = text.lowercased()
@@ -507,10 +507,28 @@ final class BrowserToolbox {
         return try await afterAction(page, note: String(localized: "已输入，输入框现在是：“\(value)”"))
     }
 
-    private func select(_ page: BrowserPage, _ input: JSONValue) async throws -> String {
+    private func select(_ page: BrowserPage, _ input: JSONValue, label: String) async throws -> String {
         let ref = try ref(input)
         guard let option = input["option"]?.string else { throw ToolError("option 不能为空") }
-        _ = try await call(page, "mark", [ref], ref: ref)
+        let info = try await call(page, "mark", [ref], ref: ref)
+        let role = info["role"]?.string ?? ""
+        let name = info["name"]?.string ?? ""
+        let submits = info["submits"]?.bool ?? false
+        let risky = Self.isRisky(name) || Self.isRisky(option)
+        // Same gate as click: a select's change handler can submit a form or send data.
+        let harmless = ["link", "checkbox", "radio", "tab", "option", "switch", "treeitem", "menuitemcheckbox", "menuitemradio"].contains(role) && !submits
+        if !harmless || risky {
+            let approved = await ask(page, ConfirmationRequest(
+                title: String(localized: "在网页上选择“\(name.isEmpty ? ref : name)”？"),
+                detail: [host(page), option].filter { !$0.isEmpty }.joined(separator: " · "),
+                code: info["line"]?.string,
+                isDestructive: risky
+            ), label: label)
+            guard approved else {
+                _ = try? await page.call("unmark")
+                return String(localized: "用户拒绝了这次选择")
+            }
+        }
         try await Task.sleep(for: .milliseconds(250))
         let result: JSONValue
         do {
@@ -581,9 +599,29 @@ final class BrowserToolbox {
         }
     }
 
-    private func answerDialog(_ page: BrowserPage, _ input: JSONValue) async throws -> String {
-        guard page.dialog != nil else { return String(localized: "现在没有对话框") }
-        page.answerDialog(accept: input["accept"]?.bool ?? true, text: input["text"]?.string)
+    private func answerDialog(_ page: BrowserPage, _ input: JSONValue, label: String) async throws -> String {
+        guard let accept = input["accept"]?.bool else {
+            throw ToolError("browser_dialog 需要显式布尔参数 accept（true 表示“好”，false 表示“取消”）")
+        }
+        guard let dialog = page.dialog else { return String(localized: "现在没有对话框") }
+        if accept {
+            let kind = switch dialog.kind {
+            case .alert: "alert"
+            case .confirm: "confirm"
+            case .prompt: "prompt"
+            }
+            let approved = await ask(page, ConfirmationRequest(
+                title: String(localized: "确认网页对话框？"),
+                detail: [host(page), "\(kind)：“\(dialog.message.clipped(to: 300))”"].filter { !$0.isEmpty }.joined(separator: " · "),
+                isDestructive: false
+            ), label: label)
+            guard approved else {
+                page.answerDialog(accept: false, text: nil)
+                await page.settle(maxLoad: 10)
+                return try await afterAction(page, note: String(localized: "用户拒绝了确认，已取消对话框。"))
+            }
+        }
+        page.answerDialog(accept: accept, text: input["text"]?.string)
         await page.settle(maxLoad: 10)
         return try await afterAction(page, note: String(localized: "已回应对话框。"))
     }

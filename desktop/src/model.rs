@@ -1,4 +1,4 @@
-//! Conch-Rune 核心领域模型：多机主机、5 种代理、活跃 Run 接力与流式对话状态。
+//! Conch-Rune 核心领域模型：多机主机、5 种代理与流式对话状态。
 
 use std::collections::HashSet;
 
@@ -171,7 +171,7 @@ pub struct AgentProbe {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostInfo {
-    /// 主机唯一标识：`"local"` 或 `~/.ssh/config` 的 alias（如 `"dev-server"`, `"prod-box"`）
+    /// 主机唯一标识：`"local"` 或 `~/.ssh/config` 的 alias（如 `"OCI"`, `"gcp-free"`）
     pub id: String,
     pub display_name: String,
     pub is_local: bool,
@@ -182,7 +182,6 @@ pub struct HostInfo {
     pub probing: bool,
     pub last_error: String,
     pub agents: Vec<AgentProbe>,
-    pub active_runs: Vec<ActiveRun>,
     pub history_sessions: Vec<HistorySession>,
 }
 
@@ -193,13 +192,12 @@ impl HostInfo {
             display_name: hostname,
             is_local: true,
             ssh_hostname: "127.0.0.1".into(),
-            ssh_user: std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default(),
-            home_dir: crate::runtime::home_dir().to_string_lossy().to_string(),
+            ssh_user: std::env::var("USER").unwrap_or_default(),
+            home_dir: std::env::var("HOME").unwrap_or_else(|_| "~".into()),
             online: true,
             probing: false,
             last_error: String::new(),
             agents: Vec::new(),
-            active_runs: Vec::new(),
             history_sessions: Vec::new(),
         }
     }
@@ -210,34 +208,6 @@ impl HostInfo {
 
     pub fn available_agents(&self) -> Vec<AgentKind> {
         self.agents.iter().filter(|a| a.available).map(|a| a.kind).collect()
-    }
-}
-
-/// 远端或本机 `~/.conch/runs/<id>/` 中正在运行的会话（与 iOS Conch `ActiveRun` 100% 互通）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ActiveRun {
-    pub host_id: String,
-    pub run_dir: String,
-    pub run_id: String,
-    pub kind: AgentKind,
-    pub cwd: String,
-    pub title: String,
-    pub session_id: String,
-    pub mtime: i64,
-    pub size: u64,
-    pub waiting_approval: bool,
-}
-
-impl ActiveRun {
-    pub fn display_title(&self) -> String {
-        if !self.title.is_empty() {
-            return self.title.clone();
-        }
-        let trimmed = self.cwd.trim_end_matches('/');
-        if trimmed.is_empty() || trimmed == "~" {
-            return "主目录".into();
-        }
-        trimmed.rsplit('/').next().unwrap_or(trimmed).to_string()
     }
 }
 
@@ -604,8 +574,6 @@ pub struct Conversation {
     pub run_dir: Option<String>,
     pub remote_pid: Option<i32>,
     pub input_holder_pid: Option<i32>,
-    /// true 表示接入了其他设备（如手机 Conch）发起的 run，退出/停止时只断读取不杀进程
-    pub is_attached: bool,
     pub status: ConvStatus,
     pub loading_history: bool,
     pub items: Vec<ChatItem>,

@@ -395,30 +395,33 @@ struct VideoSheet: View {
 /// Images a tool returned, as a row of tiles; tapping opens one full size.
 struct ToolImages: View {
     let images: [Data]
-    @State private var thumbnails: [CGImage] = []
+    @State private var thumbnails: [CGImage?] = []
     @State private var preview: URL?
 
     var body: some View {
         FlowLayout(spacing: 6, alignment: .leading) {
             ForEach(Array(thumbnails.enumerated()), id: \.offset) { index, image in
-                Button { open(index) } label: {
-                    Image(decorative: image, scale: 1)
-                        .resizable()
-                        .scaledToFit()
-                        .frame(maxWidth: 220, maxHeight: 160)
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
-                        }
+                if let image {
+                    Button { open(index) } label: {
+                        Image(decorative: image, scale: 1)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxWidth: 220, maxHeight: 160)
+                            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5)
+                            }
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
         }
         .conchQuickLook($preview)
         .task(id: images.map(\.count)) {
             let images = images
             // Decode off the main actor and keep the bitmap small: these are thumbnails.
-            thumbnails = await Task.detached { images.compactMap { Thumbnailer.make(from: $0, maxPixel: 520) } }.value
+            // Keep a same-length array (nil for failures) so tile index still maps to `images`.
+            thumbnails = await Task.detached { images.map { Thumbnailer.make(from: $0, maxPixel: 520) } }.value
         }
     }
 
@@ -1096,8 +1099,8 @@ struct FlowLayout: Layout {
         var y = bounds.minY
         for row in rows(for: bounds.width, subviews: subviews) {
             var x = alignment == .trailing ? bounds.maxX - row.width : bounds.minX
-            for index in row.indices {
-                let size = subviews[index].sizeThatFits(.unspecified)
+            for (slot, index) in row.indices.enumerated() {
+                let size = row.sizes[slot]
                 subviews[index].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
                 x += size.width + spacing
             }
@@ -1107,15 +1110,23 @@ struct FlowLayout: Layout {
 
     private struct Row {
         var indices: [Int] = []
+        var sizes: [CGSize] = []
         var width: CGFloat = 0
         var height: CGFloat = 0
+    }
+
+    /// 先按自然尺寸量；比可用宽度还宽的子视图改为按可用宽度重测，让长文本换行而不是溢出。
+    private func fit(_ subview: LayoutSubview, maxWidth: CGFloat) -> CGSize {
+        let ideal = subview.sizeThatFits(.unspecified)
+        guard maxWidth.isFinite, ideal.width > maxWidth else { return ideal }
+        return subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
     }
 
     private func rows(for maxWidth: CGFloat, subviews: Subviews) -> [Row] {
         var rows: [Row] = []
         var row = Row()
         for index in subviews.indices {
-            let size = subviews[index].sizeThatFits(.unspecified)
+            let size = fit(subviews[index], maxWidth: maxWidth)
             if !row.indices.isEmpty, row.width + spacing + size.width > maxWidth {
                 rows.append(row)
                 row = Row()
@@ -1123,6 +1134,7 @@ struct FlowLayout: Layout {
             row.width += (row.indices.isEmpty ? 0 : spacing) + size.width
             row.height = max(row.height, size.height)
             row.indices.append(index)
+            row.sizes.append(size)
         }
         if !row.indices.isEmpty { rows.append(row) }
         return rows

@@ -27,7 +27,6 @@ pub fn conversation_menu_btn(pane_id: usize, conv: &Conversation, is_single_pane
     let hid_menu = conv.host_id.clone();
     let cwd_menu = conv.cwd.clone();
     let sid_menu = conv.session_id.clone();
-    let is_att_menu = conv.is_attached;
     let pid_menu = conv.remote_pid;
     let rdir_menu = conv.run_dir.clone();
     let can_close_pane = !is_single_pane;
@@ -61,10 +60,13 @@ pub fn conversation_menu_btn(pane_id: usize, conv: &Conversation, is_single_pane
                     menu = menu.item(PopupItem::new("merge_wt", "合并 Worktree 分支回主仓"));
                 }
             }
+            let clear_confirm = PopupMenu::new()
+                .item(PopupItem::new("ledger_clear", "确认清空本项目全部共识").destructive(true));
             let ledger_sub = PopupMenu::new()
                 .item(PopupItem::new("ledger_record", "将本轮结论记入项目共识"))
                 .item(PopupItem::new("ledger_copy", "复制当前项目全部共识"))
-                .item(PopupItem::new("ledger_clear", "清空本项目共识").destructive(true));
+                .separator()
+                .submenu("清空本项目共识…", clear_confirm);
             menu = menu
                 .separator()
                 .submenu("项目共识", ledger_sub)
@@ -82,7 +84,7 @@ pub fn conversation_menu_btn(pane_id: usize, conv: &Conversation, is_single_pane
             menu = menu.separator();
             if active {
                 menu = menu.item(
-                    PopupItem::new("stop_run", if is_att_menu { "断开接力监听" } else { "停止当前运行" })
+                    PopupItem::new("stop_run", "停止当前运行")
                         .destructive(true),
                 );
             }
@@ -139,7 +141,6 @@ pub fn conversation_menu_btn(pane_id: usize, conv: &Conversation, is_single_pane
                                 handle,
                                 cid_p.clone(),
                                 hid_p.clone(),
-                                is_att_menu,
                                 pid_menu,
                                 rdir_p.clone(),
                             );
@@ -324,8 +325,6 @@ pub fn chat_pane(
             .child(badge(conv.kind.short_badge(), c.accent, c.accent_wash))
             .child(if !conv.worktree_branch.is_empty() {
                 badge(&format!("⎇ {}", conv.worktree_branch), c.ok, c.ok_wash)
-            } else if conv.is_attached {
-                badge("接力中", c.ok, c.ok_wash)
             } else {
                 el()
             })
@@ -807,7 +806,7 @@ pub fn chat_pane(
                 let (atts, body) = crate::preview::parse_user_attachments(t);
                 let mut col_box = col().max_w_frac(0.82).shrink().min_w(0.0).gap(6.0);
                 if !atts.is_empty() {
-                    let mut cards = row().w_full().wrap().gap(6.0).justify_end();
+                    let mut cards = row().w_full().flex_wrap().gap(6.0).justify_end();
                     for (ai, (is_img, path)) in atts.iter().enumerate() {
                         let kind = if *is_img {
                             crate::preview::PreviewKind::Image
@@ -870,6 +869,12 @@ pub fn chat_pane(
                                 c,
                             )
                         }
+                        crate::preview::Segment::OpenUi(lang) => crate::ui::openui::render_openui(
+                            lang,
+                            &format!("openui-{}-{idx}", conv.id),
+                            &state.openui_state,
+                            c,
+                        ),
                     }
                 } else {
                     let mut box_el = col().w_full().gap(6.0);
@@ -891,6 +896,14 @@ pub fn chat_pane(
                                     path,
                                     *kind,
                                     Some(label.as_str()),
+                                    c,
+                                ));
+                            }
+                            crate::preview::Segment::OpenUi(lang) => {
+                                box_el = box_el.child(crate::ui::openui::render_openui(
+                                    lang,
+                                    &format!("openui-{}-{idx}-{si}", conv.id),
+                                    &state.openui_state,
                                     c,
                                 ));
                             }
@@ -1179,7 +1192,7 @@ pub fn chat_pane(
     let cid_ctx_bar = conv.id.clone();
     let cwd_copy_bar = conv.cwd.clone();
     let short_cwd = {
-        let home = crate::runtime::home_dir().to_string_lossy().to_string();
+        let home = std::env::var("HOME").unwrap_or_default();
         if !home.is_empty() && conv.cwd.starts_with(&home) {
             format!("~{}", &conv.cwd[home.len()..])
         } else {
@@ -1255,19 +1268,18 @@ pub fn chat_pane(
                         }),
                     )
                     .child(if active {
-                        let is_att = conv.is_attached;
                         let hid = conv.host_id.clone();
                         let pid = conv.remote_pid;
                         let rdir = conv.run_dir.clone();
                         danger_btn(
                             format!("chat-stop-bar-{pane_tag}-{}", conv.id),
-                            if is_att { "断开" } else { "■ 停止" },
+                            "■ 停止",
                             c,
                         )
                         .radius(radius::PILL)
                         .on_press(move |st: &mut State| {
                             if let Some(handle) = st.handle.clone() {
-                                runtime::stop_conversation(handle, cid_stop_bar.clone(), hid.clone(), is_att, pid, rdir.clone());
+                                runtime::stop_conversation(handle, cid_stop_bar.clone(), hid.clone(), pid, rdir.clone());
                             }
                         })
                     } else {
@@ -1377,6 +1389,7 @@ pub fn chat_pane(
                 || st.open_popup.is_some()
                 || st.renaming_key.is_some()
                 || st.screenshot_editor.is_some()
+                || st.preview.is_some()
                 || st.context_popover_conv_id.is_some()
             {
                 return;
@@ -1578,6 +1591,7 @@ pub fn new_session_pane(
                 || st.open_popup.is_some()
                 || st.renaming_key.is_some()
                 || st.screenshot_editor.is_some()
+                || st.preview.is_some()
                 || st.context_popover_conv_id.is_some()
             {
                 return;

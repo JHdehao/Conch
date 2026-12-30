@@ -276,12 +276,11 @@ enum WebBackends {
 
     /// One stateless JSON-RPC tools/call; the reply comes back as a server-sent event.
     private static func exaCall(_ tool: String, _ arguments: JSONValue, key: String?, timeout: TimeInterval) async throws -> String {
-        var endpoint = URLComponents(url: exaEndpoint, resolvingAgainstBaseURL: false)!
-        if let key { endpoint.queryItems = [URLQueryItem(name: "exaApiKey", value: key)] }
-        var request = URLRequest(url: endpoint.url!, timeoutInterval: timeout)
+        var request = URLRequest(url: exaEndpoint, timeoutInterval: timeout)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
+        if let key { request.setValue(key, forHTTPHeaderField: "x-api-key") }
         let body: JSONValue = [
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": ["name": .string(tool), "arguments": arguments],

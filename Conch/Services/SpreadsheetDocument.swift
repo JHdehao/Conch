@@ -115,10 +115,17 @@ struct SpreadsheetDocument {
                     var result = source as NSString
                     for range in Self.ranges(#"<t(?:\s[^>]*)?>[^<]*</t>"#, in: source).reversed() {
                         let element = result.substring(with: range)
-                        let found = element.components(separatedBy: escapedFind).count - 1
+                        guard let openEnd = element.firstIndex(of: ">"),
+                              let closeStart = element.range(of: "</t>", options: .backwards)?.lowerBound,
+                              openEnd < closeStart else { continue }
+                        let open = String(element[..<element.index(after: openEnd)])
+                        let body = String(element[element.index(after: openEnd)..<closeStart])
+                        let close = String(element[closeStart...])
+                        let found = body.components(separatedBy: escapedFind).count - 1
                         guard found > 0 else { continue }
                         count += found
-                        result = result.replacingCharacters(in: range, with: element.replacingOccurrences(of: escapedFind, with: escapedReplacement)) as NSString
+                        let replaced = body.replacingOccurrences(of: escapedFind, with: escapedReplacement)
+                        result = result.replacingCharacters(in: range, with: open + replaced + close) as NSString
                     }
                     return result as String
                 }
@@ -153,7 +160,11 @@ struct SpreadsheetDocument {
             var workbook = String(decoding: data, as: UTF8.self)
             if let calc = workbook.range(of: #"<calcPr\b[^>]*"#, options: .regularExpression) {
                 if !workbook[calc].contains("fullCalcOnLoad") {
-                    workbook.insert(contentsOf: " fullCalcOnLoad=\"1\"", at: calc.upperBound)
+                    var insertAt = calc.upperBound
+                    if insertAt > calc.lowerBound, workbook[workbook.index(before: insertAt)] == "/" {
+                        insertAt = workbook.index(before: insertAt)
+                    }
+                    workbook.insert(contentsOf: " fullCalcOnLoad=\"1\"", at: insertAt)
                 }
             } else if let spot = workbook.range(of: #"<(oleSize|customWorkbookViews|pivotCaches|smartTagPr|smartTagTypes|webPublishing|fileRecoveryPr|webPublishObjects|extLst)\b|</workbook>"#, options: .regularExpression) {
                 workbook.insert(contentsOf: "<calcPr fullCalcOnLoad=\"1\"/>", at: spot.lowerBound)

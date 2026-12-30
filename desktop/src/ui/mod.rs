@@ -3,6 +3,7 @@
 pub mod chat;
 pub mod hub;
 pub mod markdown;
+pub mod openui;
 pub mod preview;
 pub mod room;
 pub mod screenshot;
@@ -482,7 +483,7 @@ pub fn attachment_strip(key_prefix: &str, target: AttachTarget, attachments: &[A
     if attachments.is_empty() {
         return el();
     }
-    let mut list = row().w_full().px(12.0).pt(10.0).pb(2.0).gap(8.0).wrap();
+    let mut list = row().w_full().px(12.0).pt(10.0).pb(2.0).gap(8.0).flex_wrap();
     for att in attachments {
         let t_rm = target.clone();
         let t_ctx = target.clone();

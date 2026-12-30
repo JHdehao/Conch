@@ -4,7 +4,6 @@ import SwiftUI
 /// 手机端跨主机编排、多代理讨论室与电脑同步中心（托管于主力机 `conch-rune` 控制面，锁屏不断且双端实时同步）。
 struct OrchestrationHubView: View {
     let hosts: [Host]
-    let onAttachRun: (ActiveRun, Host) -> Void
 
     enum Tab: String, CaseIterable, Identifiable {
         case orchestration = "总控编排"
@@ -29,17 +28,6 @@ struct OrchestrationHubView: View {
             return h
         }
         return sshHosts.first
-    }
-
-    /// 将桌面端里的 host_id（`local` 或 SSH 别名）映射回手机端 `Host` 对象以便直接接力 attach。
-    private func resolvePhoneHost(forRemoteHostID remoteHostID: String) -> Host? {
-        if remoteHostID == "local" {
-            return currentControlHost
-        }
-        return sshHosts.first(where: {
-            $0.name.caseInsensitiveCompare(remoteHostID) == .orderedSame
-                || $0.hostname.caseInsensitiveCompare(remoteHostID) == .orderedSame
-        }) ?? currentControlHost
     }
 
     var body: some View {
@@ -160,6 +148,7 @@ struct OrchestrationHubView: View {
             if let host = currentControlHost {
                 RemoteRoomDetailView(controlHost: host, room: room, onHandoffDone: {
                     selectedTab = .orchestration
+                    activeRoom = nil
                     Task { await store.refresh(hosts: hosts, explicitHost: host) }
                 })
             }
@@ -194,20 +183,6 @@ struct OrchestrationHubView: View {
             ForEach(store.orchestrations) { orch in
                 Section {
                     // 总控主行
-                    Button {
-                        if let runDir = orch.commanderRunDir,
-                           let targetHost = resolvePhoneHost(forRemoteHostID: orch.commanderHost)
-                        {
-                            let run = ConchCtlStore.makeActiveRun(
-                                runDir: runDir,
-                                kindRaw: orch.commanderAgent,
-                                cwd: orch.commanderCwd,
-                                title: orch.title,
-                                sessionID: orch.commanderSessionID
-                            )
-                            onAttachRun(run, targetHost)
-                        }
-                    } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 6) {
                                 Circle()
@@ -234,26 +209,9 @@ struct OrchestrationHubView: View {
                             }
                         }
                         .padding(.vertical, 2)
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(orch.commanderRunDir == nil)
 
                     // Worker 子行
                     ForEach(orch.workers) { w in
-                        Button {
-                            if let runDir = w.runDir,
-                               let targetHost = resolvePhoneHost(forRemoteHostID: w.hostID)
-                            {
-                                let run = ConchCtlStore.makeActiveRun(
-                                    runDir: runDir,
-                                    kindRaw: w.agent,
-                                    cwd: w.cwd,
-                                    title: w.title,
-                                    sessionID: w.sessionID
-                                )
-                                onAttachRun(run, targetHost)
-                            }
-                        } label: {
                             HStack(spacing: 10) {
                                 Circle()
                                     .fill(w.waiting ? Color.orange : (w.active ? Color.green : Color.secondary.opacity(0.6)))
@@ -287,9 +245,6 @@ struct OrchestrationHubView: View {
                                 }
                             }
                             .padding(.leading, 8)
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(w.runDir == nil)
                     }
                 } header: {
                     Text("\(orch.workers.count) 个隔离 Worker")
@@ -504,13 +459,22 @@ private struct NewRemoteOrchestrationSheet: View {
                                 Text("\(h.name)\(h.online ? "" : " (离线)")").tag(h.id)
                             }
                         }
+                        .onAppear {
+                            // 控制面主机列表没有目标主机时落到第一个；命中时同步带出该主机最近目录。
+                            if let matched = remoteHosts.first(where: { $0.id == targetHost }) {
+                                if cwd == "~", !matched.lastCwd.isEmpty { cwd = matched.lastCwd }
+                            } else if let first = remoteHosts.first {
+                                targetHost = first.id
+                                if !first.lastCwd.isEmpty { cwd = first.lastCwd }
+                            }
+                        }
                         .onChange(of: targetHost) { _, next in
                             if let found = remoteHosts.first(where: { $0.id == next }), !found.lastCwd.isEmpty {
                                 cwd = found.lastCwd
                             }
                         }
                     }
-                    TextField("工作目录（如 ~/projects/my-app）", text: $cwd)
+                    TextField("工作目录（如 ~/data/projects/...）", text: $cwd)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
                 }
@@ -858,6 +822,8 @@ private struct RemoteRoomDetailView: View {
                 await reload()
             } catch {
                 errorMsg = error.localizedDescription
+                // 发送失败把原文放回输入框，免得用户重打。
+                if input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { input = trimmed }
             }
             sending = false
         }

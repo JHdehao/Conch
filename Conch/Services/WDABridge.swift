@@ -99,15 +99,21 @@ enum WDABridge {
     }
 
     nonisolated private static func readLine(_ fd: Int32, max: Int, seconds: Int) -> String? {
-        var timeout = timeval(tv_sec: seconds, tv_usec: 0)
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        let deadline = CFAbsoluteTimeGetCurrent() + Double(seconds)
         defer {
-            timeout = timeval()
+            var timeout = timeval()
             setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         }
         var line: [UInt8] = []
         var byte: UInt8 = 0
         while line.count < max {
+            let remaining = deadline - CFAbsoluteTimeGetCurrent()
+            guard remaining > 0 else { return nil }
+            let whole = Int(remaining)
+            let micros = Int32((remaining - Double(whole)) * 1_000_000)
+            var timeout = timeval(tv_sec: whole, tv_usec: micros)
+            if timeout.tv_sec == 0 && timeout.tv_usec == 0 { timeout.tv_usec = 1_000 }
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
             guard read(fd, &byte, 1) == 1 else { return nil }
             if byte == UInt8(ascii: "\n") { return String(decoding: line, as: UTF8.self) }
             line.append(byte)
@@ -119,6 +125,7 @@ enum WDABridge {
     nonisolated private static func pump(_ a: Int32, _ b: Int32) {
         var buffer = [UInt8](repeating: 0, count: 64 << 10)
         var fds = [pollfd(fd: a, events: Int16(POLLIN), revents: 0), pollfd(fd: b, events: Int16(POLLIN), revents: 0)]
+        var lastTouch = CFAbsoluteTimeGetCurrent()
         while true {
             if poll(&fds, 2, -1) < 0 {
                 if errno == EINTR { continue }
@@ -127,6 +134,11 @@ enum WDABridge {
             for (index, entry) in fds.enumerated() where entry.revents != 0 {
                 let count = read(entry.fd, &buffer, buffer.count)
                 guard count > 0, writeAll(index == 0 ? b : a, buffer, count) else { return }
+                let now = CFAbsoluteTimeGetCurrent()
+                if now - lastTouch >= 1 {
+                    lastTouch = now
+                    Task { @MainActor in PhoneToolbox.lastUse = .now }
+                }
             }
         }
     }

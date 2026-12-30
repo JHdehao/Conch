@@ -19,7 +19,7 @@ extension PhoneToolbox {
                 "type": "object",
                 "properties": [
                     "pairing_file": ["type": "string", "description": "共享文件夹内 rppairing.plist 路径（导入后记住）"],
-                    "pairing_name": ["type": "string", "description": "配对电脑名，默认 conch-host"],
+                    "pairing_name": ["type": "string", "description": "配对电脑名，默认 conch-omarchy"],
                     "bundle_id": ["type": "string", "description": "WDA bundle id，默认自动探测"],
                     "address": ["type": "string", "description": "指定地址（如 10.8.0.1），默认自动探测"],
                     "ddi": ["type": "string", "description": "开发者磁盘镜像 https 前缀或共享目录（导入后记住）"],

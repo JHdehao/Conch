@@ -12,7 +12,8 @@ use crate::model::{AgentKind, now_unix_secs};
 use crate::room::{RoomMemberDraft, RoomScheduleMode};
 
 fn config_dir() -> PathBuf {
-    crate::runtime::home_dir().join(".config").join("conch-rune")
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+    PathBuf::from(home).join(".config").join("conch-rune")
 }
 
 fn ledger_path() -> PathBuf {
@@ -24,24 +25,61 @@ fn presets_path() -> PathBuf {
 }
 
 pub fn normalize_project_key(cwd: &str) -> String {
-    let home = crate::runtime::home_dir().to_string_lossy().to_string();
+    let home = std::env::var("HOME").unwrap_or_default();
     let trimmed = cwd.trim().trim_end_matches('/');
     if trimmed.is_empty() || trimmed == "~" {
         return "~".into();
     }
+    // 先将 Worktree 子目录归并回源项目目录，再折叠 `$HOME` 为 `~`，
+    // 避免 `$HOME/proj/.worktrees/foo` 提前返回导致隔离 Worker 无法共享项目账本。
+    let base = if let Some(idx) = trimmed.find("/.worktrees/") {
+        trimmed[..idx].trim_end_matches('/')
+    } else {
+        trimmed
+    };
+    if base.is_empty() || base == "~" {
+        return "~".into();
+    }
     if !home.is_empty() {
-        if trimmed == home {
+        if base == home {
             return "~".into();
         }
-        if let Some(rest) = trimmed.strip_prefix(&format!("{home}/")) {
+        if let Some(rest) = base.strip_prefix(&format!("{home}/")) {
             return format!("~/{rest}");
         }
     }
-    // Worktree 子目录归并回源项目目录，确保所有隔离 Worker 共享同一份项目账本
-    if let Some(idx) = trimmed.find("/.worktrees/") {
-        return normalize_project_key(&trimmed[..idx]);
+    base.to_string()
+}
+
+/// 原子写盘（同目录临时文件 + 0600 权限 + rename），避免崩溃或并发读导致 JSON 截断。
+fn atomic_write_json(path: &std::path::Path, content: &str) {
+    let Some(dir) = path.parent() else { return };
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
     }
-    trimmed.to_string()
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dir.join(format!(
+        ".{}.tmp-{}-{}",
+        path.file_name().and_then(|s| s.to_str()).unwrap_or("data"),
+        std::process::id(),
+        seq
+    ));
+    if std::fs::write(&tmp, content).is_ok() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+        }
+        if std::fs::rename(&tmp, path).is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -54,7 +92,7 @@ pub struct DecisionEntry {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DecisionLedger {
-    /// key = 归一化后的项目目录（如 `~/projects/my-app`）
+    /// key = 归一化后的项目目录（如 `~/data/projects/conch-rune`）
     pub projects: HashMap<String, Vec<DecisionEntry>>,
 }
 
@@ -67,11 +105,8 @@ impl DecisionLedger {
     }
 
     pub fn save(&self) {
-        let dir = config_dir();
-        if std::fs::create_dir_all(&dir).is_ok() {
-            if let Ok(json) = serde_json::to_string_pretty(self) {
-                let _ = std::fs::write(ledger_path(), json);
-            }
+        if let Ok(json) = serde_json::to_string_pretty(self) {
+            atomic_write_json(&ledger_path(), &json);
         }
     }
 
@@ -272,12 +307,9 @@ pub fn load_custom_presets() -> Vec<TeamPreset> {
 }
 
 pub fn save_custom_presets(list: &[TeamPreset]) {
-    let dir = config_dir();
-    if std::fs::create_dir_all(&dir).is_ok() {
-        let custom: Vec<&TeamPreset> = list.iter().filter(|p| !p.builtin).collect();
-        if let Ok(json) = serde_json::to_string_pretty(&custom) {
-            let _ = std::fs::write(presets_path(), json);
-        }
+    let custom: Vec<&TeamPreset> = list.iter().filter(|p| !p.builtin).collect();
+    if let Ok(json) = serde_json::to_string_pretty(&custom) {
+        atomic_write_json(&presets_path(), &json);
     }
 }
 
@@ -367,6 +399,16 @@ mod tests {
         let k1 = normalize_project_key("/tmp/demo/.worktrees/claude-12345");
         let k2 = normalize_project_key("/tmp/demo/");
         assert_eq!(k1, k2);
+    }
+
+    #[test]
+    fn worktree_under_home_strips_worktrees_before_tilde_collapse() {
+        if let Ok(home) = std::env::var("HOME") {
+            let wt = format!("{home}/proj/.worktrees/codex-99");
+            let base = format!("{home}/proj");
+            assert_eq!(normalize_project_key(&wt), normalize_project_key(&base));
+            assert!(!normalize_project_key(&wt).contains(".worktrees"));
+        }
     }
 
     #[test]

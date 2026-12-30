@@ -43,6 +43,12 @@ enum BrowserScript {
 
     const inputType = el => (el.getAttribute('type') || 'text').toLowerCase();
 
+    const isPaymentField = (el, extra) => {
+      const auto = (el.getAttribute('autocomplete') || '').toLowerCase();
+      const hint = [el.getAttribute('name'), el.id, auto, el.getAttribute('placeholder'), extra || ''].join(' ').toLowerCase();
+      return auto.startsWith('cc-') || /card.?(?:number|num|exp|expiry)|cvv|cvc|security.?code|expir\w*|到期日|有效期|卡号|安全码/.test(hint);
+    };
+
     function roleOf(el, style, parentCursor) {
       const aria = (el.getAttribute('role') || '').trim().split(/\s+/)[0];
       if (ROLES.has(aria)) return aria;
@@ -130,7 +136,7 @@ enum BrowserScript {
       if (name) s += ' ' + quote(name);
       if (TEXTLIKE.has(role) && role !== 'combobox' || (role === 'combobox' && 'value' in el)) {
         const value = 'value' in el ? el.value : el.innerText;
-        if (value) s += ' value=' + quote(clean(value, 160));
+        if (value) s += isPaymentField(el, name) ? ' value=(masked)' : ' value=' + quote(clean(value, 160));
         const placeholder = el.getAttribute('placeholder');
         if (placeholder && clean(placeholder) !== name) s += ' placeholder=' + quote(clean(placeholder, 60));
         if (el.localName === 'input' && !['text', 'search', 'number'].includes(inputType(el))) s += ' type=' + inputType(el);
@@ -313,7 +319,7 @@ enum BrowserScript {
       return {
         role, name: nameOf(el, role), line: C.describe(el, role), submits, href: shortHref(el),
         password: type === 'password',
-        payment: auto.startsWith('cc-') || /card.?number|cardnum|cvv|cvc|security.?code|卡号|安全码/.test(hint),
+        payment: isPaymentField(el, hint),
         editable: el.isContentEditable || el.localName === 'textarea' || (el.localName === 'input' && !['checkbox', 'radio', 'submit', 'button', 'reset', 'image', 'file', 'range', 'color'].includes(type)),
         tag: el.localName, formHost: form?.action ? (() => { try { return new URL(form.action).host; } catch { return ''; } })() : '',
       };
@@ -389,7 +395,11 @@ enum BrowserScript {
           // Frameworks such as React track the value; go through the native setter so they notice.
           const proto = Object.getPrototypeOf(el);
           const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
-          if (setter) setter.call(el, expected); else el.value = expected;
+          try {
+            if (setter) setter.call(el, expected); else el.value = expected;
+          } catch (e) {
+            // input[type=file] throws InvalidStateError for a non-empty value; keep the page script alive.
+          }
           el.dispatchEvent(new InputEvent('input', { bubbles: true, composed: true, inputType: 'insertText', data: text }));
         }
         el.dispatchEvent(new Event('change', { bubbles: true }));
@@ -407,8 +417,10 @@ enum BrowserScript {
         }
       }
       C.unmark(500);
+      const isPassword = el.type === 'password' || (el.matches && el.matches('input[type="password"]'));
       const value = 'value' in el ? el.value : el.innerText;
       if (submit) setTimeout(() => pressEnter(el), 0);
+      if (isPassword || isPaymentField(el)) return { value: value ? '(filled)' : '' };
       return { value: clean(value, 200) };
     };
 

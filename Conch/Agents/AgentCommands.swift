@@ -306,12 +306,28 @@ extension AgentScripts {
         """
         cd \(path(cwd)) || exit 1
         git rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo "@@NOTGIT"; exit 0; }
-        dir=\(ShellQuoting.quote(target))
-        case "$dir" in
+        root=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "@@NOTGIT"; exit 0; }
+        common=$(git rev-parse --git-common-dir 2>/dev/null)
+        case "$common" in
+          /*) main=$(dirname "$common") ;;
+          "") main=$root ;;
+          *) main=$(cd "$root" && cd "$common/.." && pwd -P) ;;
+        esac
+        [ -d "$main" ] || main=$root
+        main=$(cd "$main" && pwd -P) || { echo "@@FAIL"; exit 0; }
+        target=\(ShellQuoting.quote(target))
+        case "$target" in
           */.worktrees/?*) ;;
           *) echo "@@REFUSE"; exit 0 ;;
         esac
-        if git worktree remove --force "$dir" >/dev/null 2>&1; then
+        [ ! -L "$target" ] || { echo "@@REFUSE"; exit 0; }
+        parent=$(cd "$(dirname "$target")" 2>/dev/null && pwd -P) || { echo "@@REFUSE"; exit 0; }
+        leaf=$(basename "$target")
+        case "$leaf" in ""|.|..) echo "@@REFUSE"; exit 0 ;; esac
+        [ ! -L "$parent/$leaf" ] || { echo "@@REFUSE"; exit 0; }
+        [ "$parent" = "$main/.worktrees" ] || { echo "@@REFUSE"; exit 0; }
+        dir="$parent/$leaf"
+        if git worktree remove "$dir" >/dev/null 2>&1; then
           echo "@@REMOVED $dir"
         else
           echo "@@FAIL"
@@ -328,6 +344,7 @@ extension AgentScripts {
         cd \(self.path(cwd)) || { echo "@@NODIR"; exit 0; }
         git rev-parse --is-inside-work-tree >/dev/null 2>&1 || { echo "@@NOTGIT"; exit 0; }
         commit=$(git -C \(self.path(path)) rev-parse HEAD 2>/dev/null) || { echo "@@NOREPO"; exit 0; }
+        merged=0
         if [ "$commit" = "$(git rev-parse HEAD)" ]; then
           echo "@@SAME"
         else
@@ -339,10 +356,11 @@ extension AgentScripts {
             exit 0
           fi
           echo "@@MERGED"
+          merged=1
         fi
         """
         if remove {
-            script += "\nif git worktree remove --force \(self.path(path)) 2>/dev/null; then echo \"@@REMOVED\"; else echo \"@@KEEP\"; fi\n"
+            script += "\nif [ \"$merged\" = \"1\" ] && git worktree remove --force \(self.path(path)) 2>/dev/null; then echo \"@@REMOVED\"; else echo \"@@KEEP\"; fi\n"
         }
         script += "echo \"@@DONE\"\n"
         return script

@@ -1,6 +1,6 @@
 import Foundation
 import os
-#if os(iOS) && canImport(KernariumLoader)
+#if os(iOS)
 import KernariumLoader
 import Metal
 import UIKit
@@ -36,13 +36,14 @@ final class LinuxVM {
     nonisolated static let console = ConsoleRelay()
     nonisolated static let guestSharedPath = "/shared"
     nonisolated static let guestPort: UInt32 = 7070
-    /// Optional external rootfs URL when building a custom distribution; empty in open-source builds.
-    nonisolated static let defaultRootfsURL: URL? = nil
+    /// 外置分发的默认基础镜像地址：包里不带 rootfs，首次启动从这里下载。
+    nonisolated static let defaultRootfsURL = URL(
+        string: "https://jhai.cc.cd/WeZVnP3eqVx5Ja1D0ZpVLDl--AC3iie-/debian-13-conch.erofs")
     nonisolated static let sshPort: UInt16 = 2222
     nonisolated static let guestSSHPort: UInt32 = 22
     nonisolated static let defaultOverlayGiB = 8
 
-    #if os(iOS) && canImport(KernariumLoader)
+    #if os(iOS)
     @ObservationIgnored lazy var displayView: LinuxMetalView = {
         let view = LinuxMetalView(
             frame: CGRect(x: 0, y: 0, width: 390, height: 720),
@@ -56,6 +57,7 @@ final class LinuxVM {
     @ObservationIgnored private var runtimeLoaded = false
     @ObservationIgnored private var guestThreadRunning = false
     @ObservationIgnored private var startTask: Task<Void, Error>?
+    @ObservationIgnored private var startTaskID = UUID()
     @ObservationIgnored private var stopRequested = false
     /// 基础镜像下载进度（0…1），未在下载时为 nil。
     private(set) var downloadProgress: Double?
@@ -79,7 +81,7 @@ final class LinuxVM {
     }
 
     private init() {
-        #if os(iOS) && canImport(KernariumLoader)
+        #if os(iOS)
         let maxVCPU = Self.maximumVCPUCount()
         let savedVCPU = UserDefaults.standard.object(forKey: DefaultsKey.vCPUCount) as? Int
         let cpus = min(max(savedVCPU ?? min(2, maxVCPU), 1), maxVCPU)
@@ -104,7 +106,7 @@ final class LinuxVM {
     // MARK: Capabilities & Settings
 
     nonisolated static var isSupported: Bool {
-        #if os(iOS) && canImport(KernariumLoader)
+        #if os(iOS)
         true
         #else
         false
@@ -116,7 +118,7 @@ final class LinuxVM {
     }
 
     nonisolated static func maximumVCPUCount() -> Int {
-        #if os(iOS) && canImport(KernariumLoader)
+        #if os(iOS)
         let physical = UInt32(max(ProcessInfo.processInfo.processorCount, 1))
         return max(Int(kernarium_runtime_loader_application_vcpu_limit(physical)), 1)
         #else
@@ -125,7 +127,7 @@ final class LinuxVM {
     }
 
     nonisolated static func defaultMemoryMB(forVCPUs cpus: Int) -> Int {
-        #if os(iOS) && canImport(KernariumLoader)
+        #if os(iOS)
         let launch = kernarium_runtime_loader_launch_memory_set()
         let def = Int(kernarium_runtime_loader_default_guest_memory_mib(UInt32(max(cpus, 1)), launch))
         let cap = isLowMemoryHost ? min(1024, maximumMemoryMB(forVCPUs: cpus)) : maximumMemoryMB(forVCPUs: cpus)
@@ -136,7 +138,7 @@ final class LinuxVM {
     }
 
     nonisolated static func maximumMemoryMB(forVCPUs cpus: Int) -> Int {
-        #if os(iOS) && canImport(KernariumLoader)
+        #if os(iOS)
         let maxSet = kernarium_runtime_loader_maximum_memory_set()
         let raw = max(Int(kernarium_runtime_loader_maximum_guest_memory_mib(UInt32(max(cpus, 1)), maxSet)), 512)
         return isLowMemoryHost ? min(raw, 1024) : raw
@@ -201,7 +203,7 @@ final class LinuxVM {
     // MARK: Lifecycle
 
     private func observeLifecycle() {
-        #if os(iOS) && canImport(KernariumLoader)
+        #if os(iOS)
         let center = NotificationCenter.default
         lifecycleObservers = [
             center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -243,17 +245,22 @@ final class LinuxVM {
     }
 
     func start() async throws {
-        #if os(iOS) && canImport(KernariumLoader)
+        #if os(iOS)
         if phase == .running { return }
         let task: Task<Void, Error>
-        if let startTask {
+        if let startTask, !startTask.isCancelled {
             task = startTask
         } else {
-            task = Task { [weak self] in
-                defer { self?.startTask = nil }
+            let id = UUID()
+            startTaskID = id
+            let newTask = Task { [weak self] in
+                defer {
+                    if let self, self.startTaskID == id { self.startTask = nil }
+                }
                 try await self?.boot()
             }
-            startTask = task
+            startTask = newTask
+            task = newTask
         }
         try await Self.wait(for: task)
         #else
@@ -273,23 +280,27 @@ final class LinuxVM {
         }
     }
 
-    #if os(iOS) && canImport(KernariumLoader)
+    #if os(iOS)
     private func boot() async throws {
         do {
             stopRequested = false
+            try Task.checkCancellation()
             try ensureBaseDirectory()
 
             if Self.existingRootfsURL() == nil || shouldRefreshBundledRootfs() {
                 phase = .installing
                 try await Task.detached { try Self.installBundledRootfs() }.value
+                try Task.checkCancellation()
             }
             if Self.existingRootfsURL() == nil, let url = Self.defaultRootfsURL {
-                try await downloadRootfs(from: url)
+                try await downloadRootfs(from: url, abortBoot: false)
+                try Task.checkCancellation()
             }
             guard let rootfsURL = Self.existingRootfsURL() else {
                 throw LinuxError(String(localized: "缺少 Linux 系统镜像（请在设置 › Linux 中导入 .erofs 镜像）"))
             }
             let overlayURL = try await Task.detached { try Self.ensureOverlayDisk() }.value
+            try Task.checkCancellation()
 
             if !runtimeLoaded {
                 guard kernarium_runtime_loader_select(UInt32(KERNARIUM_RUNTIME_GUEST_LINUX)) == 0 else {
@@ -308,6 +319,7 @@ final class LinuxVM {
                 }
             }
 
+            try Task.checkCancellation()
             phase = .booting
             Self.console.attach()
             kernarium_runtime_loader_set_console_output_handler { data in
@@ -358,6 +370,7 @@ final class LinuxVM {
             worker.start()
 
             try await waitUntilReady()
+            try Task.checkCancellation()
             phase = .running
             DispatchQueue.global(qos: .utility).async {
                 _ = kernarium_runtime_loader_set_page_cache_trimming(1)
@@ -377,8 +390,25 @@ final class LinuxVM {
                 Self.console.applyCurrentSize()
             }
         } catch {
-            if !(error is CancellationError) {
+            let cancelled = error is CancellationError || Task.isCancelled
+            if guestThreadRunning {
+                stopRequested = true
+                DispatchQueue.global(qos: .userInitiated).async {
+                    _ = kernarium_runtime_loader_sync(nil)
+                    kernarium_runtime_loader_request_stop()
+                }
+                for _ in 0..<80 where guestThreadRunning {
+                    await Task.detached { try? await Task.sleep(for: .milliseconds(100)) }.value
+                }
+            }
+            sshForwarder?.stop()
+            sshForwarder = nil
+            if !cancelled {
                 phase = .failed(error.localizedDescription)
+            } else if guestThreadRunning {
+                phase = .failed(String(localized: "Linux 停止超时"))
+            } else {
+                phase = Self.existingRootfsURL() != nil ? .stopped : .notInstalled
             }
             throw error
         }
@@ -415,14 +445,18 @@ final class LinuxVM {
     #endif
 
     func stop() {
-        #if os(iOS) && canImport(KernariumLoader)
+        #if os(iOS)
+        stopRequested = true
+        if let task = startTask {
+            task.cancel()
+            startTask = nil
+        }
         sshForwarder?.stop()
         sshForwarder = nil
         guard guestThreadRunning else {
             if Self.existingRootfsURL() != nil { phase = .stopped }
             return
         }
-        stopRequested = true
         DispatchQueue.global(qos: .userInitiated).async {
             _ = kernarium_runtime_loader_sync(nil)
             kernarium_runtime_loader_request_stop()
@@ -431,10 +465,14 @@ final class LinuxVM {
     }
 
     func reset() async {
-        #if os(iOS) && canImport(KernariumLoader)
+        #if os(iOS)
         stop()
         for _ in 0..<80 where guestThreadRunning {
-            try? await Task.sleep(for: .milliseconds(100))
+            await Task.detached { try? await Task.sleep(for: .milliseconds(100)) }.value
+        }
+        guard !guestThreadRunning else {
+            phase = .failed(String(localized: "Linux 尚未停止，无法重置"))
+            return
         }
         try? FileManager.default.removeItem(at: Self.overlayURL)
         syncLock.withLock {
@@ -447,28 +485,46 @@ final class LinuxVM {
     }
 
     func importRootfs(from url: URL) async throws {
-        #if os(iOS) && canImport(KernariumLoader)
+        try await importRootfs(from: url, abortBoot: true)
+    }
+
+    private func importRootfs(from url: URL, abortBoot: Bool) async throws {
+        #if os(iOS)
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
         let ext = url.pathExtension.lowercased()
         guard ext == "erofs" || ext == "ext4" else {
             throw LinuxError(String(localized: "请选择 .erofs 或 .ext4 格式的 arm64 Linux 镜像"))
         }
-        stop()
+        if abortBoot {
+            stop()
+        } else {
+            sshForwarder?.stop()
+            sshForwarder = nil
+        }
         for _ in 0..<80 where guestThreadRunning {
-            try? await Task.sleep(for: .milliseconds(100))
+            await Task.detached { try? await Task.sleep(for: .milliseconds(100)) }.value
+        }
+        guard !guestThreadRunning else {
+            throw LinuxError(String(localized: "Linux 未能停止，已中止替换镜像"))
         }
         try ensureBaseDirectory()
         let dest = ext == "ext4" ? Self.ext4RootfsURL : Self.erofsRootfsURL
         let fm = FileManager.default
-        try? fm.removeItem(at: Self.erofsRootfsURL)
-        try? fm.removeItem(at: Self.ext4RootfsURL)
+        let staging = dest.deletingLastPathComponent().appending(path: "\(dest.lastPathComponent).tmp-\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: staging) }
         try await Task.detached {
-            try fm.copyItem(at: url, to: dest)
+            try fm.copyItem(at: url, to: staging)
             if ext == "ext4" {
-                try fm.setAttributes([.posixPermissions: 0o444], ofItemAtPath: dest.path)
+                try fm.setAttributes([.posixPermissions: 0o444], ofItemAtPath: staging.path)
             }
         }.value
+        if fm.fileExists(atPath: dest.path) {
+            _ = try fm.replaceItemAt(dest, withItemAt: staging)
+        } else {
+            try fm.moveItem(at: staging, to: dest)
+        }
+        try? fm.removeItem(at: ext == "ext4" ? Self.erofsRootfsURL : Self.ext4RootfsURL)
         UserDefaults.standard.set("custom", forKey: DefaultsKey.bundledStamp)
         phase = .stopped
         #endif
@@ -477,10 +533,13 @@ final class LinuxVM {
     /// 删掉当前基础镜像并从分发地址重新下载：验证下载路径，或换回官方镜像。
     /// overlay 磁盘保留（它与镜像版本无关时可直接复用；不兼容时 init 会重建）。
     func redownloadRootfs() async throws {
-        #if os(iOS) && canImport(KernariumLoader)
+        #if os(iOS)
         stop()
         for _ in 0..<80 where guestThreadRunning {
-            try? await Task.sleep(for: .milliseconds(100))
+            await Task.detached { try? await Task.sleep(for: .milliseconds(100)) }.value
+        }
+        guard !guestThreadRunning else {
+            throw LinuxError(String(localized: "Linux 未能停止，已中止重新下载镜像"))
         }
         let fm = FileManager.default
         try? fm.removeItem(at: Self.erofsRootfsURL)
@@ -490,14 +549,18 @@ final class LinuxVM {
         guard let url = Self.defaultRootfsURL else {
             throw LinuxError(String(localized: "没有配置基础镜像分发地址"))
         }
-        try await downloadRootfs(from: url)
+        try await downloadRootfs(from: url, abortBoot: false)
         #endif
     }
 
     /// 从网址下载基础镜像（外置分发时包内不带 rootfs）。下载完走与本地导入相同的路径，
     /// 因此同样会停掉正在运行的 guest 并把自定义镜像标记下来。
     func downloadRootfs(from url: URL) async throws {
-        #if os(iOS) && canImport(KernariumLoader)
+        try await downloadRootfs(from: url, abortBoot: true)
+    }
+
+    private func downloadRootfs(from url: URL, abortBoot: Bool) async throws {
+        #if os(iOS)
         let fm = FileManager.default
         let staging = fm.temporaryDirectory.appending(path: "linux-rootfs-download.erofs")
         try? fm.removeItem(at: staging)
@@ -516,7 +579,7 @@ final class LinuxVM {
         }
         downloadProgress = nil
         do {
-            try await importRootfs(from: staging)
+            try await importRootfs(from: staging, abortBoot: abortBoot)
         } catch {
             phase = .stopped
             throw error
@@ -634,7 +697,7 @@ final class LinuxVM {
         timeout: TimeInterval,
         connectTimeoutMs: UInt32 = 3000
     ) async throws -> CommandResult {
-        #if os(iOS) && canImport(KernariumLoader)
+        #if os(iOS)
         let stop = StopFlag()
         let result = try await withTaskCancellationHandler {
             try await Task.detached {
@@ -705,7 +768,9 @@ final class LinuxVM {
         let previous = syncLock.withLock { lastHostManifest }
 
         var scriptLines = ["mkdir -p /shared"]
-        var uploaded: [String: FileStamp] = [:]
+        var uploads: [(rel: String, stamp: FileStamp, tag: Int)] = []
+        var removals: [(rel: String, tag: Int)] = []
+        var nextTag = 0
 
         for (rel, stamp) in current where previous[rel] != stamp {
             let fileURL = root.appending(path: rel)
@@ -714,27 +779,36 @@ final class LinuxVM {
             let guestPath = "\(Self.guestSharedPath)/\(rel)"
             let parent = (guestPath as NSString).deletingLastPathComponent
             let b64 = data.base64EncodedString()
+            nextTag += 1
+            let tag = nextTag
+            uploads.append((rel, stamp, tag))
             scriptLines.append("mkdir -p \(shellQuote(parent))")
-            scriptLines.append("printf '%s' '\(b64)' | base64 -d > \(shellQuote(guestPath)) && touch -d @\(stamp.mtime) \(shellQuote(guestPath))")
-            uploaded[rel] = stamp
+            scriptLines.append("if printf '%s' '\(b64)' | base64 -d > \(shellQuote(guestPath)) && touch -d @\(stamp.mtime) \(shellQuote(guestPath)); then echo @@SYNCOK \(tag); else echo @@SYNCFAIL \(tag); fi")
         }
 
         for oldRel in previous.keys where current[oldRel] == nil {
             let guestPath = "\(Self.guestSharedPath)/\(oldRel)"
-            scriptLines.append("rm -f -- \(shellQuote(guestPath))")
+            nextTag += 1
+            let tag = nextTag
+            removals.append((oldRel, tag))
+            scriptLines.append("if rm -f -- \(shellQuote(guestPath)); then echo @@SYNCOK \(tag); else echo @@SYNCFAIL \(tag); fi")
         }
 
         guard scriptLines.count > 1 else { return }
-        if let res = try? await exchange(scriptLines.joined(separator: "\n") + "\n", timeout: 30),
-           res.exitCode == 0 {
-            syncLock.withLock {
-                lastHostManifest = current
-                for (rel, stamp) in uploaded {
-                    lastGuestManifest[rel] = stamp
-                }
-                for oldRel in previous.keys where current[oldRel] == nil {
-                    lastGuestManifest.removeValue(forKey: oldRel)
-                }
+        guard let res = try? await exchange(scriptLines.joined(separator: "\n") + "\n", timeout: 30) else { return }
+        let succeeded: Set<Int> = Set(res.output.split(separator: "\n").compactMap { line in
+            guard line.hasPrefix("@@SYNCOK ") else { return nil }
+            return Int(line.dropFirst("@@SYNCOK ".count).trimmingCharacters(in: .whitespaces))
+        })
+        guard !succeeded.isEmpty else { return }
+        syncLock.withLock {
+            for item in uploads where succeeded.contains(item.tag) {
+                lastHostManifest[item.rel] = item.stamp
+                lastGuestManifest[item.rel] = item.stamp
+            }
+            for item in removals where succeeded.contains(item.tag) {
+                lastHostManifest.removeValue(forKey: item.rel)
+                lastGuestManifest.removeValue(forKey: item.rel)
             }
         }
     }
@@ -762,6 +836,7 @@ final class LinuxVM {
         let root = SharedFolder.url.standardizedFileURL
         let fm = FileManager.default
 
+        var updatedGuest = prevGuest
         var updatedHost = prevHost
         for (rel, stamp) in guestFiles where prevGuest[rel] != stamp {
             guard stamp.size <= 32 * 1024 * 1024 else { continue }
@@ -777,6 +852,7 @@ final class LinuxVM {
                 try data.write(to: localURL, options: .atomic)
                 try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: TimeInterval(stamp.mtime))], ofItemAtPath: localURL.path)
                 updatedHost[rel] = stamp
+                updatedGuest[rel] = stamp
             } catch {
                 log.error("syncSharedFromGuest write failed for \(rel): \(error.localizedDescription)")
             }
@@ -788,10 +864,11 @@ final class LinuxVM {
                 try? fm.removeItem(at: localURL)
                 updatedHost.removeValue(forKey: removed)
             }
+            updatedGuest.removeValue(forKey: removed)
         }
 
         syncLock.withLock {
-            lastGuestManifest = guestFiles
+            lastGuestManifest = updatedGuest
             lastHostManifest = updatedHost
         }
     }
@@ -898,7 +975,7 @@ final class ConsoleRelay: @unchecked Sendable {
     }
 
     func send(_ data: Data) {
-        #if os(iOS) && canImport(KernariumLoader)
+        #if os(iOS)
         guard !data.isEmpty else { return }
         let isAttached = lock.withLock { attached }
         guard isAttached else { return }
@@ -924,7 +1001,7 @@ final class ConsoleRelay: @unchecked Sendable {
     }
 
     func applyCurrentSize() {
-        #if os(iOS) && canImport(KernariumLoader)
+        #if os(iOS)
         let current = lock.withLock { (attached, size) }
         guard current.0 else { return }
         let targetSize = current.1
@@ -978,7 +1055,7 @@ private final class ResumeGate: @unchecked Sendable {
     }
 }
 
-#if os(iOS) && canImport(KernariumLoader)
+#if os(iOS)
 /// Runs one shell script over Kernarium's Virtio-vsock channel (`AF_VSOCK` port 7070).
 private enum VsockJobChannel {
     private static let groupLine = "__CONCH_PGID__ "
@@ -1032,7 +1109,7 @@ private enum VsockJobChannel {
             let count = Darwin.read(fd, &chunk, chunk.count)
             if count > 0 {
                 received.append(chunk, count: count)
-                if received.count > 4 << 20 { break }
+                if received.count > 48 << 20 { break }
             } else if count == 0 {
                 break
             } else {
@@ -1111,22 +1188,40 @@ private final class LinuxSSHForwarder: @unchecked Sendable {
     }
 
     func stop() {
-        let fd: Int32 = lock.withLock {
+        lock.withLock {
             stopped = true
-            defer { listenFD = -1 }
-            return listenFD
+            if listenFD >= 0 {
+                _ = Darwin.shutdown(listenFD, SHUT_RDWR)
+            }
         }
-        if fd >= 0 { Darwin.close(fd) }
     }
 
     private func acceptLoop() {
+        defer {
+            let fd: Int32 = lock.withLock {
+                let fd = listenFD
+                listenFD = -1
+                return fd
+            }
+            if fd >= 0 { Darwin.close(fd) }
+        }
         while true {
-            let (fd, isStopped) = lock.withLock { (listenFD, stopped) }
-            if isStopped || fd < 0 { break }
+            let fd: Int32 = lock.withLock { stopped ? -1 : listenFD }
+            if fd < 0 { break }
+            var poller = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            let ready = Darwin.poll(&poller, 1, 200)
+            if ready < 0 {
+                if errno == EINTR { continue }
+                break
+            }
+            if ready == 0 { continue }
+            if lock.withLock({ stopped }) { break }
             let client = Darwin.accept(fd, nil, nil)
             if client < 0 {
                 if errno == EINTR { continue }
-                break
+                if lock.withLock({ stopped }) { break }
+                if errno == EINVAL || errno == EBADF { break }
+                continue
             }
             let thread = Thread { [weak self] in
                 self?.relay(clientFD: client)
@@ -1241,7 +1336,7 @@ private func shellQuote(_ string: String) -> String {
 }
 
 
-#if os(iOS) && canImport(KernariumLoader)
+#if os(iOS)
 /// 带进度的基础镜像下载：URLSession 的 downloadTask 回调里报百分比，
 /// 完成时把临时文件移到调用方指定的位置。
 final class RootfsDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {

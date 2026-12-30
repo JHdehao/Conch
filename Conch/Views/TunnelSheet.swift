@@ -15,6 +15,7 @@ struct TunnelSheet: View {
     @State private var localPort = ""
     @State private var remoteHost = "127.0.0.1"
     @State private var remotePort = ""
+    @State private var errorMessage: String?
 
     private var manager: TunnelManager { .shared }
     private var tunnels: [TunnelManager.Tunnel] { manager.tunnels(for: target.hostID) }
@@ -41,9 +42,7 @@ struct TunnelSheet: View {
                     HStack(spacing: 4) {
                         Text("127.0.0.1:").monospaced()
                         TextField("8080", text: $localPort)
-                            #if os(iOS)
                             .keyboardType(.numberPad)
-                            #endif
                             .monospaced()
                         Text("→").foregroundStyle(.secondary)
                         TextField("127.0.0.1", text: $remoteHost)
@@ -54,13 +53,16 @@ struct TunnelSheet: View {
                             #endif
                         Text(":").foregroundStyle(.secondary)
                         TextField("3000", text: $remotePort)
-                            #if os(iOS)
                             .keyboardType(.numberPad)
-                            #endif
                             .monospaced()
                     }
                     Button("添加并启动") { add() }
                         .disabled(parsed == nil)
+                    if let errorMessage {
+                        Text(errorMessage)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
                 } header: {
                     Text("添加")
                 } footer: {
@@ -76,6 +78,7 @@ struct TunnelSheet: View {
                     Button("完成") { dismiss() }
                 }
             }
+            .onChange(of: localPort) { errorMessage = nil }
         }
     }
 
@@ -134,6 +137,11 @@ struct TunnelSheet: View {
 
     private func add() {
         guard let parsed else { return }
+        guard !tunnels.contains(where: { $0.localPort == parsed.local }) else {
+            errorMessage = "本地端口 \(parsed.local) 已有转发，请换一个端口或先删除原有转发。"
+            return
+        }
+        errorMessage = nil
         let host = remoteHost.trimmingCharacters(in: .whitespaces)
         let tunnel = TunnelManager.Tunnel(
             hostID: target.hostID,

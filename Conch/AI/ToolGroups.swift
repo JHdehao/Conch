@@ -179,7 +179,7 @@ extension AgentToolbox {
         case .device:
             return DeviceToolbox.specs
         case .phone:
-            #if os(iOS) && canImport(ConchWDA)
+            #if os(iOS)
             if !PhoneToolbox.isSetUp {
                 return PhoneToolbox.specs.filter { PhoneToolbox.setupNames.contains($0.name) }
             }
@@ -188,7 +188,7 @@ extension AgentToolbox {
             return []
             #endif
         case .sculta:
-            #if os(iOS) && CONCH_SCULTA
+            #if os(iOS)
             return ScultaToolbox.specs
             #else
             return []

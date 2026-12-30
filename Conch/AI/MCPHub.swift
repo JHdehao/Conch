@@ -124,7 +124,7 @@ final class MCPHub {
             "type": "object",
             "properties": [
                 "name": ["type": "string", "description": "显示名，如「档案库」"],
-                "url": ["type": "string", "description": "完整地址，如 http://127.0.0.1:8710/mcp"],
+                "url": ["type": "string", "description": "完整地址，如 http://100.64.0.10:8710/mcp"],
                 "token": ["type": "string", "description": "Bearer Token；没有就不传，更新时不传则保留原来的"],
                 "confirm": ["type": "string", "enum": ["never", "destructive", "always"], "description": "调用它的工具前何时问用户，默认 destructive（只问删除类）"],
             ],
@@ -169,7 +169,9 @@ final class MCPHub {
             title: existing == nil ? String(localized: "接入 MCP 服务器「\(name)」？") : String(localized: "更新 MCP 服务器「\(name)」？"),
             detail: detail, isDestructive: false))
         guard approved else { throw AgentToolbox.ToolError("用户没有同意") }
-        save(server, token: token?.isEmpty == false ? token : nil)
+        if let failure = save(server, token: token?.isEmpty == false ? token : nil) {
+            throw AgentToolbox.ToolError("保存 Token 失败：\(failure.localizedDescription)")
+        }
         let status = await refresh(server)
         if let error = status.error {
             return "已保存「\(name)」，但连接失败：\(error)。请用户检查地址、Token 和网络（Tailscale）后再试。"
@@ -201,10 +203,21 @@ final class MCPHub {
 
     // MARK: Settings
 
-    func save(_ server: MCPServer, token: String?) {
+    /// Saves the server and its token. Returns the keychain error without persisting
+    /// any server changes if writing the token fails.
+    @discardableResult
+    func save(_ server: MCPServer, token: String?) -> Error? {
         if let token {
             let trimmed = token.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty { Keychain.delete(server.tokenAccount) } else { try? Keychain.set(trimmed, for: server.tokenAccount) }
+            if trimmed.isEmpty {
+                Keychain.delete(server.tokenAccount)
+            } else {
+                do {
+                    try Keychain.set(trimmed, for: server.tokenAccount)
+                } catch {
+                    return error
+                }
+            }
         }
         if let index = servers.firstIndex(where: { $0.id == server.id }) {
             if servers[index].url != server.url { sessions[server.id] = nil }
@@ -214,6 +227,7 @@ final class MCPHub {
         }
         sessions[server.id] = nil
         persist()
+        return nil
     }
 
     func delete(_ server: MCPServer) {

@@ -177,6 +177,9 @@ struct InlineModel3DCard: View {
     }
 
     private func load() async {
+        glbData = nil
+        subtitle = ""
+        partCount = 1
         loading = true
         error = nil
         title = sourceName
@@ -188,6 +191,7 @@ struct InlineModel3DCard: View {
             case .remote(let attachment, let download):
                 localURL = try await download(attachment)
             }
+            guard !Task.isCancelled else { return }
             let ext = localURL.pathExtension.lowercased()
             let data: Data
             if ext == "sculta" || ext == "forma" {
@@ -195,6 +199,7 @@ struct InlineModel3DCard: View {
             } else {
                 data = try Data(contentsOf: localURL)
             }
+            guard !Task.isCancelled else { return }
             if let stats = ScultaGLBLoader.geometryStats(data) {
                 let x = ScultaModelStats.fmt(stats.size.x * 1000)
                 let y = ScultaModelStats.fmt(stats.size.z * 1000)
@@ -204,9 +209,10 @@ struct InlineModel3DCard: View {
             }
             glbData = data
         } catch {
+            guard !Task.isCancelled else { return }
             self.error = error.localizedDescription
         }
-        loading = false
+        if !Task.isCancelled { loading = false }
     }
     #endif
 }
@@ -319,6 +325,8 @@ private struct ConchScene3DView: UIViewRepresentable {
 
     final class Coordinator {
         var loadedHash: Int = 0
+        var failedHash: Int?
+        var loadError: String?
         var lastResetToken: Int = 0
         var modelRoot: SCNNode?
         var cameraNode: SCNNode?
@@ -344,7 +352,7 @@ private struct ConchScene3DView: UIViewRepresentable {
         view.backgroundColor = backgroundColor(for: colorScheme)
         view.scene?.background.contents = backgroundColor(for: colorScheme)
         let hash = glbData.hashValue
-        if context.coordinator.loadedHash != hash {
+        if context.coordinator.loadedHash != hash && context.coordinator.failedHash != hash {
             loadModel(into: view, coordinator: context.coordinator)
         }
         view.debugOptions = wireframe ? [.renderAsWireframe] : []
@@ -404,10 +412,26 @@ private struct ConchScene3DView: UIViewRepresentable {
     }
 
     private func loadModel(into view: SCNView, coordinator: Coordinator) {
-        coordinator.loadedHash = glbData.hashValue
+        let hash = glbData.hashValue
         coordinator.modelRoot?.removeFromParentNode()
+        coordinator.modelRoot = nil
         coordinator.partBasePositions.removeAll()
-        guard let scene = view.scene, let loaded = try? ScultaGLBLoader.scene(from: glbData) else { return }
+        guard let scene = view.scene else {
+            coordinator.loadError = "场景未就绪"
+            coordinator.failedHash = hash
+            return
+        }
+        let loaded: SCNScene
+        do {
+            loaded = try ScultaGLBLoader.scene(from: glbData)
+        } catch {
+            coordinator.loadError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            coordinator.failedHash = hash
+            return
+        }
+        coordinator.loadError = nil
+        coordinator.failedHash = nil
+        coordinator.loadedHash = hash
 
         let container = SCNNode()
         for child in loaded.rootNode.childNodes {
@@ -433,7 +457,7 @@ private struct ConchScene3DView: UIViewRepresentable {
         let topParts = container.childNodes
         if topParts.count > 1 {
             for part in topParts {
-                let (pMin, pMax) = part.boundingBox
+                let (pMin, pMax) = boundingBoxInContainer(part, container: container)
                 let pCenter = SIMD3<Float>(
                     (pMin.x + pMax.x) * 0.5,
                     (pMin.y + pMax.y) * 0.5,
@@ -449,6 +473,27 @@ private struct ConchScene3DView: UIViewRepresentable {
         let dist = radius * 2.55
         coordinator.defaultCameraPosition = SCNVector3(dist * 0.72, dist * 0.56, dist * 0.72)
         resetCamera(in: view, coordinator: coordinator)
+    }
+
+    /// 将节点的局部包围盒转换到容器的父坐标系，避免与节点自身 transform 混用。
+    private func boundingBoxInContainer(_ node: SCNNode, container: SCNNode) -> (min: SIMD3<Float>, max: SIMD3<Float>) {
+        let (localMin, localMax) = node.boundingBox
+        var lo = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
+        var hi = -lo
+        for xi in 0...1 {
+            let x = xi == 0 ? localMin.x : localMax.x
+            for yi in 0...1 {
+                let y = yi == 0 ? localMin.y : localMax.y
+                for zi in 0...1 {
+                    let z = zi == 0 ? localMin.z : localMax.z
+                    let converted = container.convertPosition(SCNVector3(x, y, z), from: node)
+                    let p = SIMD3<Float>(Float(converted.x), Float(converted.y), Float(converted.z))
+                    lo = simd_min(lo, p)
+                    hi = simd_max(hi, p)
+                }
+            }
+        }
+        return (lo, hi)
     }
 
     private func resetCamera(in view: SCNView, coordinator: Coordinator) {

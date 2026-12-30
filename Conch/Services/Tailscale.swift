@@ -8,6 +8,92 @@ import os
 
 private let log = Logger(subsystem: "com.tj.conch", category: "tailscale")
 
+/// Tracks in-flight users of a node handle so `tailscale_close` only runs once every
+/// call using the handle has returned.
+private final class HandleTracker: @unchecked Sendable {
+    private let lock = NSLock()
+    private var refs: [tailscale: Int] = [:]
+    private var closing: Set<tailscale> = []
+
+    func register(_ sd: tailscale) {
+        lock.withLock {
+            refs[sd] = 0
+            closing.remove(sd)
+        }
+    }
+
+    func retain(_ sd: tailscale) -> Bool {
+        lock.withLock {
+            guard refs[sd] != nil, !closing.contains(sd) else { return false }
+            refs[sd, default: 0] += 1
+            return true
+        }
+    }
+
+    /// Returns true when this release leaves a closing handle with no users left.
+    func release(_ sd: tailscale) -> Bool {
+        lock.withLock {
+            guard let count = refs[sd] else { return false }
+            guard count > 1 else {
+                if closing.remove(sd) != nil {
+                    refs[sd] = nil
+                    return true
+                }
+                refs[sd] = 0
+                return false
+            }
+            refs[sd] = count - 1
+            return false
+        }
+    }
+
+    /// Returns true when no users hold the handle and it can be closed immediately.
+    func markClosing(_ sd: tailscale) -> Bool {
+        lock.withLock {
+            guard let count = refs[sd] else { return true }
+            if count == 0 {
+                refs[sd] = nil
+                return true
+            }
+            closing.insert(sd)
+            return false
+        }
+    }
+}
+
+/// One-shot resolver for the dial-vs-timeout race.
+private final class DialRace: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Int32, Error>?
+    private var finished = false
+
+    func install(_ continuation: CheckedContinuation<Int32, Error>) {
+        lock.withLock { self.continuation = continuation }
+    }
+
+    private func claim() -> CheckedContinuation<Int32, Error>? {
+        lock.withLock {
+            guard !finished else { return nil }
+            finished = true
+            let continuation = self.continuation
+            self.continuation = nil
+            return continuation
+        }
+    }
+
+    func succeed(_ fd: Int32) -> Bool {
+        guard let continuation = claim() else { return false }
+        continuation.resume(returning: fd)
+        return true
+    }
+
+    func fail(_ error: Error) -> Bool {
+        guard let continuation = claim() else { return false }
+        continuation.resume(throwing: error)
+        return true
+    }
+}
+
 /// Conch's own Tailscale node, built on Tailscale's embeddable client (libtailscale /
 /// tsnet). It runs inside the app on a userspace network stack, so it needs no VPN
 /// profile and works next to Shadowrocket or any other VPN: connections to tailnet
@@ -63,9 +149,14 @@ final class Tailscale {
     /// The node handle from tailscale_new; 0 when stopped. Only touched on `queue`.
     @ObservationIgnored nonisolated(unsafe) private var node: tailscale = 0
     @ObservationIgnored private let queue = DispatchQueue(label: "com.tj.conch.tailscale")
+    @ObservationIgnored private let handles = HandleTracker()
+    /// Bumped by every start/stop so a late start callback can never resurrect a node.
+    @ObservationIgnored private var startGeneration: UInt64 = 0
     @ObservationIgnored private var poller: Task<Void, Never>?
     /// The node whose home relay has been pinned (see pinOwnRelay).
     @ObservationIgnored nonisolated(unsafe) private var pinnedNode: tailscale = 0
+    /// Nodes whose state directory must be removed once `tailscale_close` finishes.
+    @ObservationIgnored private var removeStateOnClose: Set<tailscale> = []
     /// Watches the system's network path while the node runs, so a Wi-Fi change is
     /// noticed without rebuilding the node.
     @ObservationIgnored private var pathMonitor: NWPathMonitor?
@@ -149,6 +240,8 @@ final class Tailscale {
 
     func start() {
         guard phase == .off || { if case .failed = phase { true } else { false } }() else { return }
+        startGeneration &+= 1
+        let gen = startGeneration
         phase = .starting
         let defaults = UserDefaults.standard
         let hostname = defaults.string(forKey: Self.hostnameKey).flatMap { $0.isEmpty ? nil : $0 } ?? Self.defaultHostname
@@ -157,6 +250,7 @@ final class Tailscale {
         let directory = Self.stateDirectory.path
         let logPath = Self.rotateLog()
         let vpn = Self.activeVPNInterfaces()
+        let queue = queue
 
         queue.async { [weak self] in
             let sd = tailscale_new()
@@ -174,12 +268,21 @@ final class Tailscale {
             let error = result == 0 ? nil : Self.errorMessage(sd)
             if error != nil { tailscale_close(sd) }
             DispatchQueue.main.async {
-                guard let self else { return }
+                guard let self else {
+                    if error == nil { queue.async { tailscale_close(sd) } }
+                    return
+                }
+                guard gen == self.startGeneration else {
+                    if error == nil { queue.async { tailscale_close(sd) } }
+                    return
+                }
                 if let error {
                     log.error("start failed: \(error, privacy: .public)")
                     self.phase = .failed(error)
                     return
                 }
+                self.handles.register(sd)
+                self.removeStateOnClose.remove(sd)
                 self.node = sd
                 self.startPathMonitor()
                 self.poll()
@@ -209,7 +312,8 @@ final class Tailscale {
         return scoped.keys.filter { key in ["utun", "tun", "tap", "ppp", "ipsec"].contains { key.hasPrefix($0) } }.sorted()
     }
 
-    func stop() {
+    func stop(removingState: Bool = false) {
+        startGeneration &+= 1
         poller?.cancel()
         poller = nil
         let sd = node
@@ -218,8 +322,18 @@ final class Tailscale {
         peers = []
         selfAddresses = []
         loginError = nil
-        guard sd != 0 else { return }
-        queue.async { tailscale_close(sd) }
+        guard sd != 0 else {
+            if removingState {
+                let directory = URL.applicationSupportDirectory.appending(path: "Tailscale", directoryHint: .isDirectory)
+                queue.async { try? FileManager.default.removeItem(at: directory) }
+            }
+            return
+        }
+        if handles.markClosing(sd) {
+            closeNode(sd, removingState: removingState)
+        } else if removingState {
+            removeStateOnClose.insert(sd)
+        }
     }
 
     /// Signs this device out of the tailnet and forgets its identity.
@@ -228,8 +342,7 @@ final class Tailscale {
         if sd != 0 {
             _ = try? await localAPI(sd, method: "POST", path: "/localapi/v0/logout")
         }
-        stop()
-        try? FileManager.default.removeItem(at: Self.stateDirectory)
+        stop(removingState: true)
         UserDefaults.standard.set(false, forKey: Self.enabledKey)
         selfName = ""
         tailnet = ""
@@ -260,7 +373,8 @@ final class Tailscale {
 
     func refresh() async {
         let sd = node
-        guard sd != 0 else { return }
+        guard sd != 0, handles.retain(sd) else { return }
+        defer { releaseHandle(sd) }
         let json: JSONValue? = await withCheckedContinuation { continuation in
             queue.async {
                 var out: UnsafeMutablePointer<CChar>?
@@ -404,7 +518,7 @@ final class Tailscale {
     /// closed with `closeUDP`.
     func dial(host: String, port: Int, udp: Bool = false, timeout: TimeInterval = 20) async throws -> Int32 {
         let sd = node
-        guard sd != 0, isRunning else {
+        guard sd != 0, isRunning, handles.retain(sd) else {
             throw DialError(errorDescription: String(localized: "内置 Tailscale 还没有连上。请在设置 › Tailscale 里查看状态。"))
         }
         // MagicDNS short names only resolve through the node's own DNS; use the peer's
@@ -414,28 +528,31 @@ final class Tailscale {
         let address = target.contains(":") ? "[\(target)]:\(port)" : "\(target):\(port)"
         let peerName = matchingPeer(host)?.shortName ?? host
         let queue = queue
-        return try await withThrowingTaskGroup(of: Int32.self) { group in
-            group.addTask {
-                try await withCheckedThrowingContinuation { continuation in
-                    // Dialing blocks, so it gets its own thread rather than the status queue.
-                    DispatchQueue.global(qos: .userInitiated).async {
-                        var fd: tailscale_conn = -1
-                        let result = udp ? conch_tailscale_dial_udp(sd, address, &fd) : tailscale_dial(sd, "tcp", address, &fd)
-                        if result == 0 {
-                            continuation.resume(returning: fd)
-                        } else {
-                            let message = queue.sync { Self.errorMessage(sd) }
-                            continuation.resume(throwing: DialError(errorDescription: String(localized: "通过 Tailscale 连接 \(peerName) 失败：\(message)")))
-                        }
+        let handles = handles
+        let race = DialRace()
+        let timeoutError = DialError(errorDescription: String(localized: "通过 Tailscale 连接 \(peerName) 超时。对方设备可能离线，或者没有在端口 \(port) 上提供服务。"))
+        let timeoutItem = DispatchWorkItem { _ = race.fail(timeoutError) }
+        return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Int32, Error>) in
+            race.install(continuation)
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: timeoutItem)
+            // Dialing blocks, so it gets its own thread rather than the status queue.
+            DispatchQueue.global(qos: .userInitiated).async {
+                var fd: tailscale_conn = -1
+                let result = udp ? conch_tailscale_dial_udp(sd, address, &fd) : tailscale_dial(sd, "tcp", address, &fd)
+                timeoutItem.cancel()
+                if result == 0 {
+                    if !race.succeed(fd) {
+                        // Timed out while dialing: close the late descriptor instead of leaking it.
+                        if udp { conch_tailscale_udp_close(fd) } else { close(fd) }
                     }
+                } else {
+                    let message = queue.sync { Self.errorMessage(sd) }
+                    _ = race.fail(DialError(errorDescription: String(localized: "通过 Tailscale 连接 \(peerName) 失败：\(message)")))
+                }
+                if handles.release(sd) {
+                    queue.async { tailscale_close(sd) }
                 }
             }
-            group.addTask {
-                try await Task.sleep(for: .seconds(timeout))
-                throw DialError(errorDescription: String(localized: "通过 Tailscale 连接 \(peerName) 超时。对方设备可能离线，或者没有在端口 \(port) 上提供服务。"))
-            }
-            defer { group.cancelAll() }
-            return try await group.next()!
         }
     }
 
@@ -450,9 +567,10 @@ final class Tailscale {
     /// number on the Go side, which changes once the descriptor is passed over.)
     func listen(port: Int) throws -> Int32 {
         let sd = node
-        guard sd != 0, isRunning else {
+        guard sd != 0, isRunning, handles.retain(sd) else {
             throw DialError(errorDescription: String(localized: "内置 Tailscale 还没有连上。请在设置 › Tailscale 里查看状态。"))
         }
+        defer { releaseHandle(sd) }
         var listener: tailscale_listener = -1
         guard tailscale_listen(sd, "tcp", ":\(port)", &listener) == 0 else {
             throw DialError(errorDescription: Self.errorMessage(sd))
@@ -497,6 +615,22 @@ final class Tailscale {
 
     // MARK: C helpers
 
+    /// Releases one handle lease; the last release of a stopping node closes it on `queue`.
+    private func releaseHandle(_ sd: tailscale) {
+        if handles.release(sd) {
+            closeNode(sd, removingState: removeStateOnClose.remove(sd) != nil)
+        }
+    }
+
+    /// Closes a node on `queue`, and removes its state directory only after the close returns.
+    private func closeNode(_ sd: tailscale, removingState: Bool) {
+        let directory = URL.applicationSupportDirectory.appending(path: "Tailscale", directoryHint: .isDirectory)
+        queue.async {
+            tailscale_close(sd)
+            if removingState { try? FileManager.default.removeItem(at: directory) }
+        }
+    }
+
     nonisolated private static func errorMessage(_ sd: tailscale) -> String {
         var buffer = [CChar](repeating: 0, count: 512)
         guard tailscale_errmsg(sd, &buffer, buffer.count) == 0 else { return "unknown error" }
@@ -527,27 +661,44 @@ final class Tailscale {
     private func pinOwnRelay(_ sd: tailscale) {
         guard sd != 0 else { return }
         pinnedNode = sd
+        let generation = startGeneration
         Task {
-            guard let data = try? await localAPI(sd, method: "GET", path: "/localapi/v0/derpmap"),
+            guard relayPinStillWanted(sd, generation: generation),
+                  let data = try? await localAPI(sd, method: "GET", path: "/localapi/v0/derpmap"),
                   case .object(let regions)? = JSONValue.parse(String(decoding: data, as: UTF8.self))?["Regions"], !regions.isEmpty else {
                 if pinnedNode == sd { pinnedNode = 0 }  // no map yet: try again on the next poll
                 return
             }
+            guard relayPinStillWanted(sd, generation: generation) else {
+                if pinnedNode == sd { pinnedNode = 0 }
+                return
+            }
             guard let own = regions.values.compactMap({ $0["RegionID"]?.int }).filter({ $0 >= 900 }).min() else { return }
+            guard relayPinStillWanted(sd, generation: generation) else {
+                if pinnedNode == sd { pinnedNode = 0 }
+                return
+            }
             if (try? await localAPI(sd, method: "POST", path: "/localapi/v0/debug?action=force-prefer-derp", body: Data("\(own)".utf8))) == nil,
                pinnedNode == sd {
                 pinnedNode = 0
-            } else {
+            } else if relayPinStillWanted(sd, generation: generation) {
                 log.info("home relay pinned to region \(own)")
             }
         }
+    }
+
+    /// Whether a relay pin from `generation` should still be applied: the setting is on and the node is current.
+    private func relayPinStillWanted(_ sd: tailscale, generation: UInt64) -> Bool {
+        isEnabled && node == sd && phase == .running && startGeneration == generation
+            && (UserDefaults.standard.object(forKey: Self.preferOwnRelayKey) as? Bool ?? true)
     }
 
     /// The node's SOCKS5 proxy onto the tailnet (user "tsnet", password `credential`),
     /// for URLSession requests to tailnet hosts when no system VPN routes them.
     func socksProxy() async throws -> (host: String, port: UInt16, credential: String) {
         let sd = node
-        guard sd != 0, isRunning else { throw DialError(errorDescription: String(localized: "内置 Tailscale 没有运行")) }
+        guard sd != 0, isRunning, handles.retain(sd) else { throw DialError(errorDescription: String(localized: "内置 Tailscale 没有运行")) }
+        defer { releaseHandle(sd) }
         let (address, credential): (String, String) = try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 var address = [CChar](repeating: 0, count: 64)
@@ -568,6 +719,8 @@ final class Tailscale {
 
     /// Calls the node's LocalAPI over its loopback listener.
     private func localAPI(_ sd: tailscale, method: String, path: String, body: Data? = nil) async throws -> Data {
+        guard handles.retain(sd) else { throw DialError(errorDescription: String(localized: "内置 Tailscale 没有运行")) }
+        defer { releaseHandle(sd) }
         let (address, credential): (String, String) = try await withCheckedThrowingContinuation { continuation in
             queue.async {
                 var address = [CChar](repeating: 0, count: 64)

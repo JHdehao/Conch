@@ -26,6 +26,7 @@ struct HostEditor: View {
     @State private var tmuxSession = "conch"
     @State private var showingKeys = false
     @State private var confirmingDelete = false
+    @State private var errorMessage: String?
 
     var body: some View {
         NavigationStack {
@@ -206,6 +207,11 @@ struct HostEditor: View {
         .frame(minWidth: 460, minHeight: 520)
         #endif
         .onAppear(perform: load)
+        .alert("保存失败", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(errorMessage ?? "")
+        }
     }
 
     private var isValid: Bool {
@@ -255,7 +261,13 @@ struct HostEditor: View {
         target.tmuxSession = useTmux ? (session.isEmpty ? "conch" : session) : ""
         target.updatedAt = .now
         if host == nil { modelContext.insert(target) }
-        try? modelContext.save()
+        do {
+            try modelContext.save()
+        } catch {
+            modelContext.rollback()
+            errorMessage = error.localizedDescription
+            return
+        }
 
         if authMethod == .password, !password.isEmpty {
             try? Keychain.set(password, for: target.passwordAccount)

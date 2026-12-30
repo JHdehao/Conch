@@ -443,13 +443,15 @@ fn render_active_room(_state: &State, room: &DiscussionRoom, c: &Palette) -> El 
                 } else {
                     el()
                 })
-                .child(
+                .child(if room.status != RoomStatus::Summarizing {
                     primary_btn("room-handoff-cmd", "转交指挥官", c)
                         .help("一键将本场讨论共识与纪要交给总控指挥官拆单编码")
                         .on_press(move |st: &mut State| {
                             st.handoff_room_to_commander(&rid_handoff);
-                        }),
-                )
+                        })
+                } else {
+                    badge("总结中…", c.needs_you, c.needs_you_wash)
+                })
                 .child(
                     ghost_btn("room-new-btn", "+ 新讨论", c).on_press(|st: &mut State| {
                         st.open_room_view(None);

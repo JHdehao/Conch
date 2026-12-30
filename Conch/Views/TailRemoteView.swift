@@ -11,9 +11,9 @@ struct TailRemoteTarget: Identifiable, Hashable {
 
 /// 单台主机的远程桌面配置（TailRemote + 可选 VNC 备用；独立持久化在 UserDefaults，不修改 Host.swift）。
 struct TailRemoteConfig: Codable, Equatable, Hashable {
-    /// 局域网直连地址（如 `http://192.168.3.3:7442`），在家优先走这条，延迟最低。
+    /// 局域网直连地址（如 `http://192.168.1.10:7442`），在家优先走这条，延迟最低。
     var lanURL: String = ""
-    /// Tailscale HTTPS 地址（如 `https://omarchy.tail17a058.ts.net:7443`），外网走系统 Tailscale VPN。
+    /// Tailscale HTTPS 地址（如 `https://host.tail1234.ts.net:7443`），外网走系统 Tailscale VPN。
     var tailscaleURL: String = ""
     /// `--direct` 模式的访问 Token（自动拼到 `?token=`，留空则不附带）。
     var token: String = ""
@@ -69,16 +69,27 @@ final class TailRemoteStore {
         load()
     }
 
+    private static func tokenAccount(_ hostID: UUID) -> String {
+        "tail-remote-token-\(hostID.uuidString)"
+    }
+
     func config(for hostID: UUID) -> TailRemoteConfig? {
         guard let cfg = configs[hostID], cfg.isConfigured else { return nil }
         return cfg
     }
 
     func set(_ config: TailRemoteConfig?, for hostID: UUID) {
+        let account = Self.tokenAccount(hostID)
         if let config, config.isConfigured {
             configs[hostID] = config
+            if config.token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Keychain.delete(account)
+            } else {
+                try? Keychain.set(config.token, for: account)
+            }
         } else {
             configs.removeValue(forKey: hostID)
+            Keychain.delete(account)
         }
         save()
     }
@@ -87,14 +98,36 @@ final class TailRemoteStore {
         guard let data = UserDefaults.standard.data(forKey: Self.storageKey),
               let decoded = try? JSONDecoder().decode([String: TailRemoteConfig].self, from: data) else { return }
         var map: [UUID: TailRemoteConfig] = [:]
-        for (k, v) in decoded where v.isConfigured {
-            if let id = UUID(uuidString: k) { map[id] = v }
+        var migrated = false
+        var migrationFailed = false
+        for (key, var config) in decoded where config.isConfigured {
+            guard let id = UUID(uuidString: key) else { continue }
+            let account = Self.tokenAccount(id)
+            let legacyToken = config.token
+            if let saved = Keychain.string(for: account), !saved.isEmpty {
+                if !legacyToken.isEmpty { migrated = true }
+                config.token = saved
+            } else if !legacyToken.isEmpty {
+                do {
+                    try Keychain.set(legacyToken, for: account)
+                    migrated = true
+                } catch {
+                    migrationFailed = true
+                }
+            }
+            map[id] = config
         }
         configs = map
+        // Rewrite storage without the legacy plaintext token once migration succeeded.
+        if migrated && !migrationFailed { save() }
     }
 
     private func save() {
-        let raw = Dictionary(uniqueKeysWithValues: configs.map { ($0.key.uuidString, $0.value) })
+        let raw = Dictionary(uniqueKeysWithValues: configs.map { entry in
+            var safe = entry.value
+            safe.token = ""
+            return (entry.key.uuidString, safe)
+        })
         if let data = try? JSONEncoder().encode(raw) {
             UserDefaults.standard.set(data, forKey: Self.storageKey)
         }

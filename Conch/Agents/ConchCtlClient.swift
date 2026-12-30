@@ -297,7 +297,7 @@ final class ConchCtlStore {
         let b64 = reqData.base64EncodedString()
         let script = """
         BIN="${CONCH_RUNE_BIN:-$HOME/.local/bin/conch-rune}"
-        [ -x "$BIN" ] || BIN=$(command -v conch-rune 2>/dev/null || true)
+        [ -x "$BIN" ] || BIN=$(command -v conch-rune 2>/dev/null || echo "$HOME/data/projects/conch-rune/target/release/conch-rune")
         if [ ! -x "$BIN" ]; then
           echo "@@NO_CTL_BIN"
           exit 0
@@ -324,14 +324,16 @@ final class ConchCtlStore {
     }
 
     /// 在所有 SSH 主机中寻找运行着 Conch-Rune 控制面的主机（优先用户选定或上次成功主机）。
-    func resolveHost(from hosts: [Host], explicit: Host? = nil) async -> Host? {
+    /// 用户显式指定的主机 ping 失败时抛出原始错误（而不是吞掉变成"未找到控制主机"）。
+    func resolveHost(from hosts: [Host], explicit: Host? = nil) async throws -> Host? {
         let sshHosts = hosts.filter { $0.connectionProtocol.usesSSH }
-        if let explicit, sshHosts.contains(where: { $0.id == explicit.id }) {
-            if (try? await callRaw(host: explicit, action: "ping", timeout: 6)) != nil {
-                selectControlHost(explicit)
-                return explicit
+        if let explicit {
+            guard sshHosts.contains(where: { $0.id == explicit.id }) else {
+                throw ConchCtlError.remoteError("\(explicit.displayName) 不是 SSH 主机，无法连接 Conch-Rune 控制面")
             }
-            return nil
+            _ = try await callRaw(host: explicit, action: "ping", timeout: 6)
+            selectControlHost(explicit)
+            return explicit
         }
 
         var ordered: [Host] = []
@@ -351,17 +353,49 @@ final class ConchCtlStore {
         return nil
     }
 
-    func refresh(hosts: [Host], explicitHost: Host? = nil) async {
-        guard !isRefreshing else { return }
-        isRefreshing = true
-        defer { isRefreshing = false }
+    private var refreshQueued = false
+    private var queuedHosts: [Host] = []
+    private var queuedExplicit: Host?
+    @ObservationIgnored private var refreshWaiters: [CheckedContinuation<Void, Never>] = []
 
-        guard let host = await resolveHost(from: hosts, explicit: explicitHost) else {
-            lastError = ConchCtlError.noControlHost.localizedDescription
+    func refresh(hosts: [Host], explicitHost: Host? = nil) async {
+        // 正在刷新时记下最新一次请求，本轮结束后补跑，不静默丢掉（切控制主机/新建后刷新都靠它）。
+        if isRefreshing {
+            refreshQueued = true
+            queuedHosts = hosts
+            // 保留已排队的显式切主机意图，别被后续普通刷新（nil）冲掉。
+            if let explicitHost {
+                queuedExplicit = explicitHost
+            }
+            // 等正在进行的刷新和后续合并补跑真正结束后再返回。
+            await withCheckedContinuation { continuation in
+                refreshWaiters.append(continuation)
+            }
             return
         }
+        isRefreshing = true
+        var currentHosts = hosts
+        var currentExplicit = explicitHost
+        while true {
+            refreshQueued = false
+            await performRefresh(hosts: currentHosts, explicitHost: currentExplicit)
+            guard refreshQueued else { break }
+            currentHosts = queuedHosts
+            currentExplicit = queuedExplicit
+            queuedExplicit = nil
+        }
+        isRefreshing = false
+        let waiters = refreshWaiters
+        refreshWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
+    }
 
+    private func performRefresh(hosts: [Host], explicitHost: Host?) async {
         do {
+            guard let host = try await resolveHost(from: hosts, explicit: explicitHost) else {
+                lastError = ConchCtlError.noControlHost.localizedDescription
+                return
+            }
             async let orchData = callRaw(host: host, action: "orch-list")
             async let roomData = callRaw(host: host, action: "room-list")
             async let syncData = callRaw(host: host, action: "sync-pull")
@@ -378,6 +412,15 @@ final class ConchCtlStore {
             self.lastSyncedAt = .now
         } catch {
             self.lastError = error.localizedDescription
+            // 切到显式指定的主机失败时，别继续展示上一台主机的数据、也别保留旧主机勾选或回弹旧偏好。
+            if explicitHost != nil {
+                orchestrations = []
+                rooms = []
+                syncInfo = nil
+                connectedHostID = nil
+                connectedHostName = ""
+                preferredHostID = nil
+            }
         }
     }
 
@@ -428,17 +471,4 @@ final class ConchCtlStore {
         _ = try await callRaw(host: host, action: "sync-meta", params: ["unpin": key], timeout: 10)
     }
 
-    /// 把桌面端控制面里的总控或 Worker 转换为手机端可无缝接力的 `ActiveRun`。
-    static func makeActiveRun(runDir: String, kindRaw: String, cwd: String, title: String, sessionID: String?) -> ActiveRun {
-        let kind = AgentKind(rawValue: kindRaw) ?? .claude
-        return ActiveRun(
-            runDir: runDir,
-            kind: kind,
-            cwd: cwd.isEmpty ? "~" : cwd,
-            title: title,
-            sessionID: sessionID,
-            modified: .now,
-            size: 0
-        )
-    }
 }

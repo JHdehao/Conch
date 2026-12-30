@@ -53,6 +53,9 @@ final class AppRouter {
     #endif
 
     @ObservationIgnored private var pendingSheet: SheetRoute?
+    /// A sheet was dismissed (or replaced) and SwiftUI hasn't called `onDismiss` yet;
+    /// presenting during that window would be dropped, so queue it in `pendingSheet`.
+    @ObservationIgnored private var sheetDismissing = false
     #if os(iOS)
     @ObservationIgnored private var pendingFullScreen: FullScreenRoute?
     #endif
@@ -71,6 +74,9 @@ final class AppRouter {
             if current.id == route.id { return }
             pendingSheet = route
             activeSheet = nil
+            sheetDismissing = true
+        } else if sheetDismissing {
+            pendingSheet = route
         } else {
             activeSheet = route
         }
@@ -82,6 +88,7 @@ final class AppRouter {
         if activeSheet != nil {
             pendingFullScreen = route
             activeSheet = nil
+            sheetDismissing = true
             return
         }
         if let current = activeFullScreen {
@@ -100,10 +107,12 @@ final class AppRouter {
         #if os(iOS)
         pendingFullScreen = nil
         let hadModal = activeSheet != nil || activeFullScreen != nil
+        if activeSheet != nil { sheetDismissing = true }
         activeSheet = nil
         activeFullScreen = nil
         #else
         let hadModal = activeSheet != nil
+        if hadModal { sheetDismissing = true }
         activeSheet = nil
         #endif
         if hadModal {
@@ -117,13 +126,16 @@ final class AppRouter {
     func handleDismiss() {
         #if os(iOS)
         if activeSheet != nil || activeFullScreen != nil { return }
+        #else
+        if activeSheet != nil { return }
+        #endif
+        sheetDismissing = false
+        #if os(iOS)
         if let next = pendingFullScreen {
             pendingFullScreen = nil
             activeFullScreen = next
             return
         }
-        #else
-        if activeSheet != nil { return }
         #endif
         if let next = pendingSheet {
             pendingSheet = nil

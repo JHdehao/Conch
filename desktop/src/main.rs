@@ -5,6 +5,7 @@ mod desktop;
 mod memory;
 mod model;
 mod pane;
+mod openui;
 mod parsers;
 mod preview;
 mod room;
@@ -13,6 +14,8 @@ mod scripts;
 mod theme;
 mod ui;
 mod view;
+mod state_nav;
+mod state_orch;
 
 use std::collections::{HashMap, HashSet};
 
@@ -77,15 +80,13 @@ impl StateHandle {
     }
 }
 
-use crate::memory::{DecisionLedger, SavedPresetMember, TeamPreset};
+use crate::memory::{DecisionLedger, TeamPreset};
 use crate::model::{
-    ActiveRun, AgentKind, Attachment, ChatItem, ContextUsage, ConvRole, ConvStatus, Conversation, DecisionOption,
+    AgentKind, Attachment, ChatItem, ContextUsage, ConvRole, ConvStatus, Conversation, DecisionOption,
     FloatingWindow, HistorySession, HostInfo, Orchestration, PermissionPolicy, now_unix_secs,
 };
 use crate::pane::{PaneNode, PaneSnapshot, SplitAxis};
-use crate::room::{
-    DiscussionRoom, ParticipantStatus, RoomDraft, RoomMessage, RoomParticipant, RoomStatus,
-};
+use crate::room::{DiscussionRoom, RoomDraft};
 use crate::theme::{FontSizePreset, FontStylePreset, ThemeMode};
 
 const MAX_NAV_HISTORY: usize = 64;
@@ -154,6 +155,7 @@ pub struct State {
     pub layout: WorkspaceLayout,
     pub arrange_mode: WorkspaceArrangeMode,
     pub floating_windows: HashMap<String, FloatingWindow>,
+    pub floating_drag_origin: Option<(String, f32, f32, f32, f32)>,
     pub next_z_order: u64,
     pub maximized_pane_id: Option<usize>,
     pub root_pane: PaneNode,
@@ -161,7 +163,7 @@ pub struct State {
     pub next_pane_id: usize,
     pub nav_back: Vec<NavSnapshot>,
     pub nav_forward: Vec<NavSnapshot>,
-    in_nav_recording: bool,
+    pub(crate) in_nav_recording: bool,
     pub pane_input_fallback: TextEdit,
     pub git_conv_id: Option<String>,
     pub launch_mode: HubLaunchMode,
@@ -213,73 +215,10 @@ pub struct State {
     pub waker: Option<rune::Waker>,
     /// 富媒体全屏预览状态（图片 / 音视频 / 3D / 文档 / 文本）
     pub preview: Option<preview::PreviewState>,
+    /// OpenUI 生成式界面交互状态（key = `openui-<conv>-<idx>::$binding`，value = 选中项）
+    pub openui_state: HashMap<String, String>,
 }
 
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-struct UiPrefs {
-    #[serde(default)]
-    theme_mode: ThemeMode,
-    #[serde(default)]
-    font_size: FontSizePreset,
-    #[serde(default)]
-    font_style: FontStylePreset,
-    #[serde(default = "default_true")]
-    sidebar_open: bool,
-    #[serde(default = "default_sidebar_w")]
-    sidebar_width: f32,
-    #[serde(default)]
-    pinned_keys: HashSet<String>,
-    #[serde(default)]
-    archived_keys: HashSet<String>,
-    #[serde(default)]
-    hidden_history_keys: HashSet<String>,
-    #[serde(default)]
-    custom_titles: HashMap<String, String>,
-    #[serde(default)]
-    host_last_cwd: HashMap<String, String>,
-}
-
-fn default_true() -> bool {
-    true
-}
-
-fn default_sidebar_w() -> f32 {
-    264.0
-}
-
-impl Default for UiPrefs {
-    fn default() -> Self {
-        Self {
-            theme_mode: ThemeMode::Frosted,
-            font_size: FontSizePreset::Comfortable,
-            font_style: FontStylePreset::Modern,
-            sidebar_open: true,
-            sidebar_width: default_sidebar_w(),
-            pinned_keys: HashSet::new(),
-            archived_keys: HashSet::new(),
-            hidden_history_keys: HashSet::new(),
-            custom_titles: HashMap::new(),
-            host_last_cwd: HashMap::new(),
-        }
-    }
-}
-
-fn ui_prefs_path() -> Option<std::path::PathBuf> {
-    Some(runtime::home_dir().join(".config/conch-rune/ui_state.json"))
-}
-
-fn load_ui_prefs() -> UiPrefs {
-    if cfg!(test) {
-        return UiPrefs::default();
-    }
-    let Some(path) = ui_prefs_path() else {
-        return UiPrefs::default();
-    };
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return UiPrefs::default();
-    };
-    serde_json::from_str(&raw).unwrap_or_default()
-}
 
 impl State {
     pub fn new(handle: Option<StateHandle>) -> Self {
@@ -288,7 +227,7 @@ impl State {
         launch_agents.insert(AgentKind::Claude);
         let mut team_presets = memory::builtin_team_presets();
         team_presets.extend(memory::load_custom_presets());
-        let prefs = load_ui_prefs();
+        let prefs = state_nav::load_ui_prefs();
         theme::set_font_scale(prefs.font_size.scale());
         Self {
             hosts,
@@ -305,6 +244,7 @@ impl State {
             layout: WorkspaceLayout::Fleet,
             arrange_mode: WorkspaceArrangeMode::Tiled,
             floating_windows: HashMap::new(),
+            floating_drag_origin: None,
             next_z_order: 1,
             maximized_pane_id: None,
             root_pane: PaneNode::leaf(1, None),
@@ -357,569 +297,10 @@ impl State {
             image_cache: None,
             waker: None,
             preview: None,
+            openui_state: HashMap::new(),
         }
     }
 
-    pub fn save_ui_prefs(&self) {
-        if cfg!(test) {
-            return;
-        }
-        let Some(path) = ui_prefs_path() else {
-            return;
-        };
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let prefs = UiPrefs {
-            theme_mode: self.theme_mode,
-            font_size: self.font_size,
-            font_style: self.font_style,
-            sidebar_open: self.sidebar_open,
-            sidebar_width: self.sidebar_width.clamp(210.0, 500.0),
-            pinned_keys: self.pinned_keys.clone(),
-            archived_keys: self.archived_keys.clone(),
-            hidden_history_keys: self.hidden_history_keys.clone(),
-            custom_titles: self.custom_titles.clone(),
-            host_last_cwd: self.host_last_cwd.clone(),
-        };
-        if let Ok(json) = serde_json::to_string_pretty(&prefs) {
-            let tmp = path.with_extension("json.tmp");
-            if std::fs::write(&tmp, json).is_ok() {
-                let _ = std::fs::rename(tmp, path);
-            }
-        }
-    }
-
-    pub fn set_font_size(&mut self, preset: FontSizePreset) {
-        self.font_size = preset;
-        theme::set_font_scale(preset.scale());
-        self.save_ui_prefs();
-    }
-
-    pub fn step_font_size(&mut self, delta: i32) {
-        let next = self.font_size.step(delta);
-        self.set_font_size(next);
-    }
-
-    pub fn set_font_style(&mut self, preset: FontStylePreset, tx: &mut Tx) {
-        self.font_style = preset;
-        let (sans, mono) = preset.families();
-        tx.set_font_families(sans, mono);
-        self.save_ui_prefs();
-    }
-
-    pub fn alloc_pane_id(&mut self) -> usize {
-        let id = self.next_pane_id;
-        self.next_pane_id += 1;
-        id
-    }
-
-    pub fn nav_snapshot(&self) -> NavSnapshot {
-        NavSnapshot {
-            layout: self.layout,
-            selected_host: self.selected_host.clone(),
-            root_pane: self.root_pane.snapshot(),
-            focused_pane_id: self.focused_pane_id,
-        }
-    }
-
-    pub fn can_go_back(&self) -> bool {
-        !self.nav_back.is_empty()
-    }
-
-    pub fn can_go_forward(&self) -> bool {
-        !self.nav_forward.is_empty()
-    }
-
-    /// 执行一次会产生界面跳转的状态变更，自动记录到后退栈并清空前进栈（支持嵌套调用防重入）。
-    pub fn navigate_with(&mut self, f: impl FnOnce(&mut Self)) {
-        if self.in_nav_recording {
-            f(self);
-            return;
-        }
-        let before = self.nav_snapshot();
-        self.in_nav_recording = true;
-        f(self);
-        self.in_nav_recording = false;
-        let after = self.nav_snapshot();
-        if before != after {
-            if self.nav_back.last() != Some(&before) {
-                self.nav_back.push(before);
-                if self.nav_back.len() > MAX_NAV_HISTORY {
-                    self.nav_back.remove(0);
-                }
-            }
-            self.nav_forward.clear();
-        }
-    }
-
-    fn apply_nav_snapshot(&mut self, snap: NavSnapshot) {
-        let mut saved_inputs = HashMap::new();
-        self.root_pane.collect_inputs(&mut saved_inputs);
-
-        let mut next_root = PaneNode::from_snapshot(&snap.root_pane, &mut saved_inputs);
-        let valid_ids: HashSet<String> = self.conversations.iter().map(|c| c.id.clone()).collect();
-        next_root.prune_missing_convs(&|cid| valid_ids.contains(cid));
-
-        self.layout = snap.layout;
-        self.selected_host = snap.selected_host;
-        self.root_pane = next_root;
-        self.focused_pane_id = if self.root_pane.contains_pane(snap.focused_pane_id) {
-            snap.focused_pane_id
-        } else {
-            self.root_pane.first_leaf_id()
-        };
-        if self.layout == WorkspaceLayout::Fleet {
-            self.drawer = RightDrawer::None;
-        }
-    }
-
-    pub fn go_back(&mut self) -> bool {
-        let current = self.nav_snapshot();
-        while let Some(target) = self.nav_back.pop() {
-            if target != current {
-                if self.nav_forward.last() != Some(&current) {
-                    self.nav_forward.push(current);
-                    if self.nav_forward.len() > MAX_NAV_HISTORY {
-                        self.nav_forward.remove(0);
-                    }
-                }
-                self.apply_nav_snapshot(target);
-                return true;
-            }
-        }
-        false
-    }
-
-    pub fn go_forward(&mut self) -> bool {
-        let current = self.nav_snapshot();
-        while let Some(target) = self.nav_forward.pop() {
-            if target != current {
-                if self.nav_back.last() != Some(&current) {
-                    self.nav_back.push(current);
-                    if self.nav_back.len() > MAX_NAV_HISTORY {
-                        self.nav_back.remove(0);
-                    }
-                }
-                self.apply_nav_snapshot(target);
-                return true;
-            }
-        }
-        false
-    }
-
-    pub fn navigate_to_fleet(&mut self, clear_host_filter: bool) {
-        self.navigate_with(|st| {
-            st.layout = WorkspaceLayout::Fleet;
-            if clear_host_filter {
-                st.selected_host = None;
-            }
-        });
-    }
-
-    pub fn set_layout(&mut self, layout: WorkspaceLayout) {
-        self.navigate_with(|st| {
-            st.layout = layout;
-        });
-    }
-
-    pub fn toggle_selected_host(&mut self, host_id: String) {
-        self.navigate_with(|st| {
-            if st.selected_host.as_deref() == Some(host_id.as_str()) {
-                st.selected_host = None;
-            } else {
-                st.selected_host = Some(host_id.clone());
-                st.launch_host = host_id;
-            }
-        });
-    }
-
-    pub fn active_conv_id(&self) -> Option<String> {
-        self.root_pane
-            .conv_of_pane(self.focused_pane_id)
-            .map(ToOwned::to_owned)
-            .or_else(|| self.conversations.first().map(|c| c.id.clone()))
-    }
-
-    pub fn pane_input_mut(&mut self, pane_id: usize) -> &mut TextEdit {
-        self.focused_pane_id = pane_id;
-        if let Some(ed) = self.root_pane.leaf_input_mut(pane_id) {
-            ed
-        } else {
-            &mut self.pane_input_fallback
-        }
-    }
-
-    /// 划词自动复制：同步写入系统剪贴板与 Linux PRIMARY 选区（支持跨应用中键粘贴）。
-    pub fn handle_selection_change(&mut self, selected: &str, tx: &mut Tx) {
-        if selected.is_empty() {
-            return;
-        }
-        if self.last_selection == selected {
-            return;
-        }
-        self.last_selection = selected.to_string();
-        tx.copy(selected.to_string());
-        tx.offer_primary_selection(|s: &State| s.last_selection.clone());
-    }
-
-    /// 返回排序后的主机索引列表：本机优先 → 在线优先 → 按原序；并统计离线数量。
-    pub fn sorted_hosts(&self) -> (Vec<&HostInfo>, Vec<&HostInfo>) {
-        let mut online: Vec<&HostInfo> = self.hosts.iter().filter(|h| h.is_local || h.online || h.probing).collect();
-        online.sort_by_key(|h| (!h.is_local, !h.online));
-        let offline: Vec<&HostInfo> = self.hosts.iter().filter(|h| !h.is_local && !h.online && !h.probing).collect();
-        (online, offline)
-    }
-
-    pub fn probe_all_hosts(&self) {
-        let Some(handle) = self.handle.clone() else { return };
-        for h in &self.hosts {
-            runtime::probe_host(handle.clone(), h.id.clone());
-        }
-    }
-
-    pub fn toggle_launch_agent(&mut self, kind: AgentKind) {
-        if self.launch_agents.contains(&kind) {
-            if self.launch_agents.len() > 1 {
-                self.launch_agents.remove(&kind);
-            }
-        } else {
-            self.launch_agents.insert(kind);
-        }
-    }
-
-    pub fn open_conversation_with_mode(&mut self, conv_id: String, split_axis: Option<SplitAxis>) {
-        let cid_for_usage = conv_id.clone();
-        self.navigate_with(|st| {
-            st.unread_keys.remove(&format!("conv:{conv_id}"));
-            if let Some(axis) = split_axis {
-                let cur_has_conv = st.root_pane.conv_of_pane(st.focused_pane_id).is_some();
-                if st.layout == WorkspaceLayout::Fleet && !cur_has_conv {
-                    st.root_pane.set_leaf_conv(st.focused_pane_id, Some(conv_id));
-                } else {
-                    let split_id = st.alloc_pane_id();
-                    let leaf_id = st.alloc_pane_id();
-                    let target = if st.root_pane.contains_pane(st.focused_pane_id) {
-                        st.focused_pane_id
-                    } else {
-                        st.root_pane.first_leaf_id()
-                    };
-                    st.root_pane.split_leaf(target, axis, split_id, leaf_id, Some(conv_id));
-                    st.focused_pane_id = leaf_id;
-                }
-                st.layout = WorkspaceLayout::Workspace;
-            } else {
-                if let Some(existing_pane) = st.root_pane.find_pane_with_conv(&conv_id) {
-                    st.focused_pane_id = existing_pane;
-                } else {
-                    let target = if st.root_pane.contains_pane(st.focused_pane_id) {
-                        st.focused_pane_id
-                    } else {
-                        st.root_pane.first_leaf_id()
-                    };
-                    st.root_pane.set_leaf_conv(target, Some(conv_id));
-                    st.focused_pane_id = target;
-                }
-                st.layout = WorkspaceLayout::Workspace;
-            }
-        });
-        let need_fetch = self
-            .conversations
-            .iter()
-            .find(|c| c.id == cid_for_usage)
-            .map(|c| c.live_telemetry.is_none() && !c.loading_telemetry && !c.loading_history)
-            .unwrap_or(false);
-        if need_fetch {
-            self.refresh_conversation_usage(&cid_for_usage, false);
-        }
-    }
-
-    pub fn open_conversation(&mut self, conv_id: String, in_right_split: bool) {
-        self.open_conversation_with_mode(
-            conv_id,
-            if in_right_split { Some(SplitAxis::Horizontal) } else { None },
-        );
-    }
-
-    pub fn default_cwd_for_host(&self, host_id: &str) -> String {
-        if let Some(d) = self.host_last_cwd.get(host_id).filter(|s| !s.trim().is_empty()) {
-            return d.clone();
-        }
-        if let Some(c) = self
-            .conversations
-            .iter()
-            .find(|c| c.host_id == host_id && !c.cwd.trim().is_empty())
-        {
-            return c.cwd.clone();
-        }
-        if let Some(h) = self.hosts.iter().find(|h| h.id == host_id) {
-            if let Some(s) = h.history_sessions.first().filter(|s| !s.cwd.trim().is_empty()) {
-                return s.cwd.clone();
-            }
-        }
-        "~".into()
-    }
-
-    pub fn remember_host_cwd(&mut self, host_id: &str, cwd: &str) {
-        let trimmed = cwd.trim();
-        if !trimmed.is_empty() {
-            self.host_last_cwd.insert(host_id.to_string(), trimmed.to_string());
-        }
-    }
-
-    /// 点击某台主机的代理标签：直接在该主机上一个工作目录创建一个就绪对话并进入会话页，跳过中间启动页。
-    pub fn quick_new_session_for_host_agent(&mut self, host_id: &str, kind: AgentKind, tx: &mut Tx) {
-        let cwd = self.default_cwd_for_host(host_id);
-        self.launch_host = host_id.to_string();
-        self.launch_agents.clear();
-        self.launch_agents.insert(kind);
-        self.launch_cwd = TextEdit::new(&cwd);
-
-        let host_name = self
-            .hosts
-            .iter()
-            .find(|h| h.id == host_id)
-            .map(|h| h.display_name.clone())
-            .unwrap_or_else(|| host_id.to_string());
-        let ts = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
-        let conv_id = format!("conv-{ts}-q");
-        let init_model = self.launch_models.get(&kind).cloned();
-        let init_perm = self.launch_permission;
-        let conv = Conversation {
-            id: conv_id.clone(),
-            host_id: host_id.to_string(),
-            host_name,
-            kind,
-            cwd,
-            title: String::new(),
-            worktree_branch: String::new(),
-            role: ConvRole::Standalone,
-            model_override: init_model,
-            permission: init_perm,
-            session_id: None,
-            history_path: None,
-            run_dir: None,
-            remote_pid: None,
-            input_holder_pid: None,
-            is_attached: false,
-            status: ConvStatus::Idle,
-            loading_history: false,
-            items: Vec::new(),
-            expanded_groups: HashSet::new(),
-            expanded_items: HashSet::new(),
-            step_card_overrides: HashMap::new(),
-            usage: ContextUsage::default(),
-            live_telemetry: None,
-            loading_telemetry: false,
-            selected_quota_group: None,
-            turn_started_at: None,
-            last_turn_secs: None,
-            attachments: Vec::new(),
-            draft: String::new(),
-            diff_text: String::new(),
-            worktrees: Vec::new(),
-            last_error: String::new(),
-            pending_followups: Vec::new(),
-            history_epoch: 0,
-            live_write_seq: 0,
-            user_stopped_at: None,
-        };
-        self.conversations.insert(0, conv);
-        self.open_conversation_with_mode(conv_id, None);
-        let pane_id = self.focused_pane_id;
-        tx.focus(format!("chat-input-{pane_id}"), false);
-    }
-
-    pub fn open_new_session_in_focused(&mut self) {
-        self.navigate_with(|st| {
-            let target = if st.root_pane.contains_pane(st.focused_pane_id) {
-                st.focused_pane_id
-            } else {
-                st.root_pane.first_leaf_id()
-            };
-            st.root_pane.set_leaf_conv(target, None);
-            st.focused_pane_id = target;
-            st.layout = WorkspaceLayout::Workspace;
-        });
-    }
-
-    pub fn fork_session_in_focused(&mut self, host_id: &str, kind: AgentKind, cwd: &str, isolate_worktree: bool) {
-        self.launch_host = host_id.to_string();
-        self.launch_agents.clear();
-        self.launch_agents.insert(kind);
-        self.launch_cwd = TextEdit::new(cwd);
-        self.launch_worktree = isolate_worktree;
-        self.open_new_session_in_focused();
-    }
-
-    pub fn start_rename(&mut self, key: String, current_title: &str) {
-        self.renaming_key = Some(key);
-        self.rename_edit = TextEdit::new(current_title);
-    }
-
-    pub fn commit_rename(&mut self) {
-        if let Some(key) = self.renaming_key.take() {
-            let trimmed = self.rename_edit.text.trim().to_string();
-            if !trimmed.is_empty() {
-                if let Some(cid) = key.strip_prefix("conv:") {
-                    if let Some(conv) = self.conversations.iter_mut().find(|c| c.id == cid) {
-                        conv.title = trimmed.clone();
-                    }
-                }
-                self.custom_titles.insert(key, trimmed);
-                self.save_ui_prefs();
-            }
-        }
-    }
-
-    pub fn toggle_pin(&mut self, key: &str) {
-        if !self.pinned_keys.remove(key) {
-            self.pinned_keys.insert(key.to_string());
-        }
-        self.save_ui_prefs();
-    }
-
-    pub fn toggle_unread(&mut self, key: &str) {
-        if !self.unread_keys.remove(key) {
-            self.unread_keys.insert(key.to_string());
-        }
-    }
-
-    pub fn toggle_archive(&mut self, key: &str) {
-        if !self.archived_keys.remove(key) {
-            self.archived_keys.insert(key.to_string());
-            self.pinned_keys.remove(key);
-        }
-        self.save_ui_prefs();
-    }
-
-    pub fn open_history_with_mode(&mut self, host_name: &str, sess: &HistorySession, split_axis: Option<SplitAxis>) {
-        self.remember_host_cwd(&sess.host_id, &sess.cwd);
-        let hkey = format!("hist:{}:{}:{}", sess.host_id, sess.kind.cli_name(), sess.session_id);
-        self.unread_keys.remove(&hkey);
-        if let Some(existing) = self.conversations.iter().find(|c| {
-            c.host_id == sess.host_id
-                && c.kind == sess.kind
-                && c.session_id.as_deref() == Some(sess.session_id.as_str())
-        }) {
-            let cid = existing.id.clone();
-            self.open_conversation_with_mode(cid, split_axis);
-            return;
-        }
-
-        let title = self
-            .custom_titles
-            .get(&hkey)
-            .cloned()
-            .unwrap_or_else(|| sess.display_title());
-        let conv_id = format!("hist-{}-{}-{}", sess.host_id, sess.kind.cli_name(), sess.session_id);
-        let conv = Conversation {
-            id: conv_id.clone(),
-            host_id: sess.host_id.clone(),
-            host_name: host_name.to_string(),
-            kind: sess.kind,
-            cwd: sess.cwd.clone(),
-            title,
-            worktree_branch: String::new(),
-            role: ConvRole::Standalone,
-            model_override: None,
-            permission: self.launch_permission,
-            session_id: Some(sess.session_id.clone()),
-            history_path: Some(sess.path.clone()),
-            run_dir: None,
-            remote_pid: None,
-            input_holder_pid: None,
-            is_attached: false,
-            status: ConvStatus::Idle,
-            loading_history: true,
-            items: Vec::new(),
-            expanded_groups: HashSet::new(),
-            expanded_items: HashSet::new(),
-            step_card_overrides: HashMap::new(),
-            usage: ContextUsage::default(),
-            live_telemetry: None,
-            loading_telemetry: false,
-            selected_quota_group: None,
-            turn_started_at: None,
-            last_turn_secs: None,
-            attachments: Vec::new(),
-            draft: String::new(),
-            diff_text: String::new(),
-            worktrees: Vec::new(),
-            last_error: String::new(),
-            pending_followups: Vec::new(),
-            history_epoch: 0,
-            live_write_seq: 0,
-            user_stopped_at: None,
-        };
-        self.conversations.insert(0, conv);
-        self.open_conversation_with_mode(conv_id.clone(), split_axis);
-
-        if let Some(handle) = self.handle.clone() {
-            let (epoch, live_seq) = if let Some(c) = self.conversations.iter_mut().find(|x| x.id == conv_id) {
-                c.history_epoch = c.history_epoch.saturating_add(1);
-                (c.history_epoch, c.live_write_seq)
-            } else {
-                (1, 0)
-            };
-            runtime::load_history_session(
-                handle,
-                conv_id,
-                sess.host_id.clone(),
-                sess.kind,
-                sess.session_id.clone(),
-                sess.path.clone(),
-                sess.cwd.clone(),
-                epoch,
-                live_seq,
-            );
-        }
-    }
-
-    pub fn split_pane(&mut self, pane_id: usize, axis: SplitAxis) {
-        self.navigate_with(|st| {
-            let split_id = st.alloc_pane_id();
-            let leaf_id = st.alloc_pane_id();
-            if st.root_pane.split_leaf(pane_id, axis, split_id, leaf_id, None) {
-                st.focused_pane_id = leaf_id;
-                st.layout = WorkspaceLayout::Workspace;
-            }
-        });
-    }
-
-    pub fn replace_pane_with_new(&mut self, pane_id: usize) {
-        self.navigate_with(|st| {
-            st.root_pane.set_leaf_conv(pane_id, None);
-            st.focused_pane_id = pane_id;
-            st.layout = WorkspaceLayout::Workspace;
-        });
-    }
-
-    pub fn close_pane(&mut self, pane_id: usize) {
-        self.navigate_with(|st| {
-            let placeholder = PaneNode::leaf(0, None);
-            let old = std::mem::replace(&mut st.root_pane, placeholder);
-            match old.close_leaf(pane_id) {
-                Some(next_root) => {
-                    st.root_pane = next_root;
-                    if !st.root_pane.contains_pane(st.focused_pane_id) {
-                        st.focused_pane_id = st.root_pane.first_leaf_id();
-                    }
-                }
-                None => {
-                    let fresh = st.alloc_pane_id();
-                    st.root_pane = PaneNode::leaf(fresh, None);
-                    st.focused_pane_id = fresh;
-                    st.layout = WorkspaceLayout::Fleet;
-                }
-            }
-        });
-    }
-
-    /// 在空白「新会话」窗格中原地发起一个会话，不破坏当前任意嵌套分屏结构。
     pub fn launch_in_pane(&mut self, pane_id: usize) {
         let prompt = self
             .root_pane
@@ -978,7 +359,6 @@ impl State {
             run_dir: None,
             remote_pid: None,
             input_holder_pid: None,
-            is_attached: false,
             status: ConvStatus::Starting,
             loading_history: false,
             items: vec![ChatItem::User { text: display_user_text }],
@@ -1162,7 +542,6 @@ impl State {
                         handle,
                         conv.id.clone(),
                         conv.host_id.clone(),
-                        conv.is_attached,
                         conv.remote_pid,
                         conv.run_dir.clone(),
                     );
@@ -1187,61 +566,37 @@ impl State {
     }
 
     pub fn open_terminal_at(&self, host_id: &str, cwd: &str) {
-        #[cfg(target_os = "macos")]
-        {
-            let target_cmd = if host_id == "local" {
-                format!("cd {} 2>/dev/null; exec \"${{SHELL:-/bin/zsh}}\"", scripts::shell_path(cwd))
-            } else {
-                format!(
-                    "ssh -t {} 'cd {} 2>/dev/null; exec \"${{SHELL:-/bin/sh}}\" -l'",
-                    scripts::shell_quote(host_id),
-                    scripts::shell_path(cwd)
-                )
-            };
-            let escaped = target_cmd.replace('\\', "\\\\").replace('"', "\\\"");
-            let script = format!("tell application \"Terminal\" to do script \"{escaped}\"\ntell application \"Terminal\" to activate");
-            let _ = std::process::Command::new("osascript").args(["-e", &script]).spawn();
-            return;
-        }
-        #[cfg(target_os = "windows")]
-        {
-            if host_id == "local" {
-                let _ = std::process::Command::new("cmd").args(["/C", "start", "cmd", "/K", &format!("cd /d \"{cwd}\"")]).spawn();
-            } else {
-                let _ = std::process::Command::new("cmd").args(["/C", "start", "ssh", "-t", host_id]).spawn();
-            }
-            return;
-        }
-        #[cfg(all(unix, not(target_os = "macos")))]
-        {
-            let target_cmd = if host_id == "local" {
-                format!("cd {} 2>/dev/null; exec \"${{SHELL:-/bin/bash}}\"", scripts::shell_path(cwd))
-            } else {
-                format!(
-                    "ssh -t {} 'cd {} 2>/dev/null; exec \"${{SHELL:-/bin/sh}}\" -l'",
-                    scripts::shell_quote(host_id),
-                    scripts::shell_path(cwd)
-                )
-            };
-            let _ = std::process::Command::new("/bin/sh")
-                .arg("-c")
-                .arg(format!(
-                    "for term in ghostty alacritty kitty foot wezterm xdg-terminal-exec; do \
-                       if command -v \"$term\" >/dev/null 2>&1; then \
-                         case \"$term\" in \
-                           ghostty) setsid -f ghostty -e /bin/sh -c {cmd} >/dev/null 2>&1; exit 0;; \
-                           alacritty) setsid -f alacritty -e /bin/sh -c {cmd} >/dev/null 2>&1; exit 0;; \
-                           kitty) setsid -f kitty /bin/sh -c {cmd} >/dev/null 2>&1; exit 0;; \
-                           foot) setsid -f foot /bin/sh -c {cmd} >/dev/null 2>&1; exit 0;; \
-                           wezterm) setsid -f wezterm start -- /bin/sh -c {cmd} >/dev/null 2>&1; exit 0;; \
-                           *) setsid -f \"$term\" /bin/sh -c {cmd} >/dev/null 2>&1; exit 0;; \
-                         esac; \
-                       fi; \
-                     done",
-                    cmd = scripts::shell_quote(&target_cmd)
-                ))
-                .spawn();
-        }
+        let target_cmd = if host_id == "local" {
+            format!("cd {} 2>/dev/null; exec \"${{SHELL:-/bin/bash}}\"", scripts::shell_path(cwd))
+        } else {
+            let remote_cmd = format!(
+                "cd {} 2>/dev/null; exec \"${{SHELL:-/bin/sh}}\" -l",
+                scripts::shell_path(cwd)
+            );
+            format!(
+                "ssh -t {} {}",
+                scripts::shell_quote(host_id),
+                scripts::shell_quote(&remote_cmd)
+            )
+        };
+        let _ = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!(
+                "for term in ghostty alacritty kitty foot wezterm xdg-terminal-exec; do \
+                   if command -v \"$term\" >/dev/null 2>&1; then \
+                     case \"$term\" in \
+                       ghostty) setsid -f ghostty -e /bin/sh -c {cmd} >/dev/null 2>&1; exit 0;; \
+                       alacritty) setsid -f alacritty -e /bin/sh -c {cmd} >/dev/null 2>&1; exit 0;; \
+                       kitty) setsid -f kitty /bin/sh -c {cmd} >/dev/null 2>&1; exit 0;; \
+                       foot) setsid -f foot /bin/sh -c {cmd} >/dev/null 2>&1; exit 0;; \
+                       wezterm) setsid -f wezterm start -- /bin/sh -c {cmd} >/dev/null 2>&1; exit 0;; \
+                       *) setsid -f \"$term\" /bin/sh -c {cmd} >/dev/null 2>&1; exit 0;; \
+                     esac; \
+                   fi; \
+                 done",
+                cmd = scripts::shell_quote(&target_cmd)
+            ))
+            .spawn();
     }
 
     pub fn toggle_fleet_selection(&mut self, conv_id: String) {
@@ -1365,7 +720,6 @@ impl State {
                 run_dir: None,
                 remote_pid: None,
                 input_holder_pid: None,
-                is_attached: false,
                 status: ConvStatus::Starting,
                 loading_history: false,
                 items: vec![ChatItem::User { text: display_user_text.clone() }],
@@ -1411,69 +765,6 @@ impl State {
         self.launch_prompt = TextEdit::new("");
         self.fleet_selected_convs = spawned_ids.clone();
         self.open_conversations_as_parallel_grid(spawned_ids);
-    }
-
-    pub fn attach_to_active_run(&mut self, host_name: &str, run: &ActiveRun) {
-        if let Some(existing) = self.conversations.iter().find(|c| {
-            (c.host_id == run.host_id && c.run_dir.as_deref() == Some(run.run_dir.as_str()))
-                || (!run.session_id.is_empty()
-                    && c.host_id == run.host_id
-                    && c.kind == run.kind
-                    && c.session_id.as_deref() == Some(run.session_id.as_str()))
-        }) {
-            let cid = existing.id.clone();
-            self.open_conversation(cid, false);
-            return;
-        }
-
-        let conv_id = format!("att-{}-{}", run.host_id, run.run_id);
-        let conv = Conversation {
-            id: conv_id.clone(),
-            host_id: run.host_id.clone(),
-            host_name: host_name.to_string(),
-            kind: run.kind,
-            cwd: run.cwd.clone(),
-            title: run.display_title(),
-            worktree_branch: String::new(),
-            role: ConvRole::Standalone,
-            model_override: None,
-            permission: PermissionPolicy::Auto,
-            session_id: if run.session_id.is_empty() { None } else { Some(run.session_id.clone()) },
-            history_path: None,
-            run_dir: Some(run.run_dir.clone()),
-            remote_pid: None,
-            input_holder_pid: None,
-            is_attached: true,
-            status: if run.waiting_approval { ConvStatus::WaitingDecision } else { ConvStatus::Running },
-            loading_history: false,
-            items: vec![ChatItem::Notice {
-                text: format!("已接力接入 {} 上的会话（{}）", host_name, run.run_dir),
-            }],
-            expanded_groups: HashSet::new(),
-            expanded_items: HashSet::new(),
-            step_card_overrides: HashMap::new(),
-            usage: ContextUsage::default(),
-            live_telemetry: None,
-            loading_telemetry: false,
-            selected_quota_group: None,
-            turn_started_at: Some(now_unix_secs()),
-            last_turn_secs: None,
-            attachments: Vec::new(),
-            draft: String::new(),
-            diff_text: String::new(),
-            worktrees: Vec::new(),
-            last_error: String::new(),
-            pending_followups: Vec::new(),
-            history_epoch: 0,
-            live_write_seq: 0,
-            user_stopped_at: None,
-        };
-        self.conversations.insert(0, conv);
-        self.open_conversation(conv_id.clone(), false);
-
-        if let Some(handle) = self.handle.clone() {
-            runtime::attach_run(handle, conv_id, run.host_id.clone(), run.kind, run.run_dir.clone());
-        }
     }
 
     /// 打开一条历史会话（若已打开则直接聚焦，否则创建会话并异步加载历史消息，支持后续 `--resume` 续聊）。
@@ -1652,6 +943,19 @@ impl State {
             return;
         };
         conv.user_stopped_at = None;
+        let has_remote_attachments = conv.host_id != "local" && !conv.attachments.is_empty();
+        let is_freehand_busy = conv.kind == AgentKind::Freehand && conv.status.is_active();
+        let can_mid_turn = conv.status.is_active()
+            && conv.kind.accepts_mid_turn_input()
+            && conv.run_dir.is_some()
+            && conv.remote_pid.is_some();
+        // 远端会话运行中无法走 SCP 附件上传通道：先保留附件与草稿，待回合结束再发，防止附件静默丢失。
+        if has_remote_attachments && (is_freehand_busy || can_mid_turn) {
+            conv.items.push(ChatItem::Notice {
+                text: "远端会话运行中暂不支持中途上传附件，已保留附件与草稿，请待本回合结束后发送".into(),
+            });
+            return;
+        }
         let attachments = std::mem::take(&mut conv.attachments);
         if msg.is_empty() && attachments.is_empty() {
             return;
@@ -1673,7 +977,7 @@ impl State {
 
         // Freehand headless `-p` 在整段自主运行期间独占 session.lock：运行中再起第二个进程会立刻
         // SessionBusy 报错并把界面顶成异常。这里先排队，等当前回合退出后自动接续发送。
-        if conv.kind == AgentKind::Freehand && conv.status.is_active() {
+        if is_freehand_busy {
             conv.pending_followups.push(display_user_text.clone());
             conv.items.push(ChatItem::Notice {
                 text: "Freehand 正在运行，消息已排队，本回合结束后自动发送".into(),
@@ -1681,16 +985,12 @@ impl State {
             return;
         }
 
-        let can_mid_turn = conv.status.is_active()
-            && conv.kind.accepts_mid_turn_input()
-            && conv.run_dir.is_some()
-            && conv.remote_pid.is_some();
         // Claude 的流式输入进程在回合结束后仍持有 FIFO（等待下一条 user 消息）：
-        // 空闲时直接复用同一进程续写，避免每轮新起 `claude --resume` 造成多进程争写同一会话/分叉。
+        // 空闲且无远程待上传附件时直接复用同一进程续写，避免多进程争写；有远程附件时落入上传通道。
         let reuse_claude_fifo = !can_mid_turn
+            && !has_remote_attachments
             && conv.status == ConvStatus::Done
             && conv.kind == AgentKind::Claude
-            && !conv.is_attached
             && conv.run_dir.is_some()
             && conv.remote_pid.is_some()
             && conv.input_holder_pid.is_some();
@@ -1698,7 +998,6 @@ impl State {
         if can_mid_turn || reuse_claude_fifo {
             if reuse_claude_fifo {
                 conv.status = ConvStatus::Starting;
-                conv.is_attached = false;
                 conv.turn_started_at = Some(now_unix_secs());
                 conv.last_error.clear();
             }
@@ -1709,7 +1008,6 @@ impl State {
             runtime::inject_mid_turn(handle, conv_id, host_id, kind, rdir, pid, display_user_text);
         } else {
             conv.status = ConvStatus::Starting;
-            conv.is_attached = false;
             conv.turn_started_at = Some(now_unix_secs());
             let host_id = conv.host_id.clone();
             let kind = conv.kind;
@@ -1756,7 +1054,6 @@ impl State {
         }
         let msg = conv.pending_followups.remove(0);
         conv.status = ConvStatus::Starting;
-        conv.is_attached = false;
         conv.turn_started_at = Some(now_unix_secs());
         let host_id = conv.host_id.clone();
         let kind = conv.kind;
@@ -1781,1053 +1078,6 @@ impl State {
             );
         }
     }
-
-    /// 若该项目目录存在共享版本化共识，自动将其静默前置到首回合指令中（零心智负担）。
-    pub fn prepend_project_ledger(&self, cwd: &str, prompt: &str) -> String {
-        match self.ledger.format_context_block(cwd) {
-            Some(block) if !prompt.contains("[项目共享共识") => format!("{block}\n\n{prompt}"),
-            _ => prompt.to_string(),
-        }
-    }
-
-    pub fn set_conversation_model(&mut self, conv_id: &str, model_id: &str) {
-        let trimmed = model_id.trim();
-        if let Some(c) = self.conversations.iter_mut().find(|x| x.id == conv_id) {
-            c.model_override = (!trimmed.is_empty() && trimmed != AgentKind::DEFAULT_MODEL_ID)
-                .then(|| trimmed.to_string());
-        }
-    }
-
-    pub fn set_conversation_permission(&mut self, conv_id: &str, perm: PermissionPolicy) {
-        if let Some(c) = self.conversations.iter_mut().find(|x| x.id == conv_id) {
-            c.permission = perm;
-        }
-    }
-
-    pub fn record_conversation_to_ledger(&mut self, conv_id: &str) {
-        let info = self.conversations.iter().find(|c| c.id == conv_id).map(|c| {
-            (
-                c.cwd.clone(),
-                format!("{} · {}", c.kind.short_badge(), c.display_title()),
-                c.final_assistant_summary(240),
-            )
-        });
-        if let Some((cwd, src, sum)) = info {
-            self.ledger.record(&cwd, src, sum);
-            if let Some(c) = self.conversations.iter_mut().find(|x| x.id == conv_id) {
-                c.items.push(ChatItem::Notice {
-                    text: "已将本轮结论记入项目共享共识（后续所有代理自动同步）".into(),
-                });
-            }
-        }
-    }
-
-    pub fn clear_project_ledger(&mut self, cwd: &str) {
-        self.ledger.clear_for(cwd);
-    }
-
-    pub fn apply_team_preset(&mut self, name: &str) {
-        let Some(p) = self.team_presets.iter().find(|x| x.name == name).cloned() else {
-            return;
-        };
-        self.active_preset_name = p.name.clone();
-        self.room_draft.mode = p.schedule_mode();
-        self.room_draft.read_only_guard = p.read_only_guard;
-        self.room_draft.max_turns = p.max_turns;
-        self.room_draft.members = p.to_member_drafts();
-    }
-
-    pub fn save_current_room_preset(&mut self) {
-        let active_names: Vec<&str> = self
-            .room_draft
-            .members
-            .iter()
-            .filter(|m| m.enabled)
-            .map(|m| m.kind.short_badge())
-            .collect();
-        let idx = self.team_presets.iter().filter(|p| !p.builtin).count() + 1;
-        let name = format!("自定义 #{idx} ({})", active_names.join("+"));
-        let mode = match self.room_draft.mode {
-            crate::room::RoomScheduleMode::FreePass => "free_pass",
-            crate::room::RoomScheduleMode::MentionOnly => "mention",
-            crate::room::RoomScheduleMode::RoundRobin => "round_robin",
-        };
-        let preset = TeamPreset {
-            name: name.clone(),
-            mode: mode.into(),
-            read_only_guard: self.room_draft.read_only_guard,
-            max_turns: self.room_draft.max_turns,
-            members: self
-                .room_draft
-                .members
-                .iter()
-                .map(|m| SavedPresetMember {
-                    enabled: m.enabled,
-                    alias: m.alias.clone(),
-                    host_id: m.host_id.clone(),
-                    kind: m.kind,
-                    persona: m.persona.clone(),
-                })
-                .collect(),
-            builtin: false,
-        };
-        self.team_presets.push(preset);
-        self.active_preset_name = name;
-        memory::save_custom_presets(&self.team_presets);
-    }
-
-    pub fn toggle_room_action(&mut self, room_id: &str, action_idx: usize) {
-        if let Some(r) = self.rooms.iter_mut().find(|x| x.id == room_id) {
-            if let Some(a) = r.proposed_actions.get_mut(action_idx) {
-                a.checked = !a.checked;
-            }
-        }
-    }
-
-    // =========================================================================
-    // 板块一：总控指挥官 + 跨主机隔离 Worker + 证据验收自动回传闭环
-    // =========================================================================
-
-    /// 汇总当前全部在线/离线主机与可用代理矩阵，写入总控指挥官首回合导语。
-    pub fn format_hosts_matrix_for_commander(&self) -> String {
-        let mut lines = Vec::new();
-        for h in &self.hosts {
-            let status = if h.online { "在线" } else { "离线" };
-            let agents: Vec<&str> = h.available_agents().into_iter().map(|k| k.cli_name()).collect();
-            let ag_str = if agents.is_empty() {
-                "(未探测到代理)".to_string()
-            } else {
-                agents.join(", ")
-            };
-            lines.push(format!("- `{}`（{}，{}）：可用代理 [{}]", h.id, h.display_name, status, ag_str));
-        }
-        if lines.is_empty() {
-            "- `local`（本机，在线）：claude, codex, agy, freehand, dsh".into()
-        } else {
-            lines.join("\n")
-        }
-    }
-
-    /// 发起一场总控指挥官会话（本机或任意 SSH 主机均可担任总控）。
-    pub fn launch_commander_session(
-        &mut self,
-        host_id: String,
-        kind: AgentKind,
-        cwd: String,
-        goal: String,
-    ) -> Option<String> {
-        let trimmed = goal.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-        let eff_cwd = if cwd.trim().is_empty() { "~".to_string() } else { cwd.trim().to_string() };
-        self.remember_host_cwd(&host_id, &eff_cwd);
-        let host_name = self
-            .hosts
-            .iter()
-            .find(|h| h.id == host_id)
-            .map(|h| h.display_name.clone())
-            .unwrap_or_else(|| host_id.clone());
-
-        let ts = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
-        let orch_id = format!("orch-{}", ts % 10_000_000);
-        let conv_id = format!("cmd-{ts}");
-        let short_goal: String = trimmed.chars().take(32).collect();
-        let title = format!("总控 · {short_goal}");
-
-        let ctl_bin = std::env::current_exe()
-            .ok()
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|| "conch-rune".into());
-        let remote_sock = (host_id != "local").then(|| format!("/tmp/conch-ctl-{orch_id}.sock"));
-        let hosts_matrix = self.format_hosts_matrix_for_commander();
-        let goal_with_mem = self.prepend_project_ledger(&eff_cwd, trimmed);
-        let full_prompt = ctl::build_commander_system_brief(
-            &orch_id,
-            &host_id,
-            &eff_cwd,
-            &hosts_matrix,
-            &ctl_bin,
-            remote_sock.as_deref(),
-            &goal_with_mem,
-        );
-        let init_model = self.launch_models.get(&kind).cloned();
-        let init_perm = self.launch_permission;
-
-        let conv = Conversation {
-            id: conv_id.clone(),
-            host_id: host_id.clone(),
-            host_name,
-            kind,
-            cwd: eff_cwd.clone(),
-            title: title.clone(),
-            worktree_branch: String::new(),
-            role: ConvRole::Commander { orch_id: orch_id.clone() },
-            model_override: init_model.clone(),
-            permission: init_perm,
-            session_id: None,
-            history_path: None,
-            run_dir: None,
-            remote_pid: None,
-            input_holder_pid: None,
-            is_attached: false,
-            status: ConvStatus::Starting,
-            loading_history: false,
-            items: vec![
-                ChatItem::Notice {
-                    text: format!(
-                        "已启动总控指挥官（{} · 编排 {}），子代理将自动隔离并全量展示于右侧自由工作区",
-                        kind.display_name(),
-                        orch_id
-                    ),
-                },
-                ChatItem::User { text: trimmed.to_string() },
-            ],
-            expanded_groups: HashSet::new(),
-            expanded_items: HashSet::new(),
-            step_card_overrides: HashMap::new(),
-            usage: ContextUsage::default(),
-            live_telemetry: None,
-            loading_telemetry: false,
-            selected_quota_group: None,
-            turn_started_at: Some(now_unix_secs()),
-            last_turn_secs: None,
-            attachments: Vec::new(),
-            draft: String::new(),
-            diff_text: String::new(),
-            worktrees: Vec::new(),
-            last_error: String::new(),
-            pending_followups: Vec::new(),
-            history_epoch: 0,
-            live_write_seq: 0,
-            user_stopped_at: None,
-        };
-
-        self.conversations.insert(0, conv);
-        self.orchestrations.insert(
-            0,
-            Orchestration {
-                id: orch_id.clone(),
-                title,
-                commander_conv_id: conv_id.clone(),
-                worker_conv_ids: Vec::new(),
-                auto_report: true,
-                pending_reports: Vec::new(),
-                created_at: now_unix_secs(),
-            },
-        );
-        self.open_commander_bridge_layout(&orch_id);
-
-        if let Some(handle) = self.handle.clone() {
-            runtime::start_commander_turn(
-                handle,
-                conv_id.clone(),
-                host_id,
-                kind,
-                eff_cwd,
-                full_prompt,
-                None,
-                orch_id,
-                init_model,
-                init_perm,
-            );
-        }
-        Some(conv_id)
-    }
-
-    /// 供舰队总览页顶部 Composer 调用：根据当前启动模式分流「并行 Fan-out」或「总控指挥官」。
-    pub fn launch_from_hub(&mut self) {
-        match self.launch_mode {
-            HubLaunchMode::Parallel => self.launch_orchestrated(),
-            HubLaunchMode::Commander => {
-                let goal = self.launch_prompt.text.trim().to_string();
-                let attachments = std::mem::take(&mut self.hub_attachments);
-                let full_goal = runtime::compose_prompt_with_paths(&goal, &attachments, None);
-                if full_goal.trim().is_empty() {
-                    return;
-                }
-                let host = self.launch_host.clone();
-                let kind = self.launch_commander_agent;
-                let cwd = self.launch_cwd.text.trim().to_string();
-                if self.launch_commander_session(host, kind, cwd, full_goal).is_some() {
-                    self.launch_prompt = TextEdit::new("");
-                }
-            }
-        }
-    }
-
-    /// 由本地控制面（`conch-rune ctl spawn` / `conch_spawn_worker` MCP）调用：
-    /// 自动跨主机创建隔离 Worker 会话，并立即更新主从自由工作区全量实时展示！
-    #[allow(clippy::too_many_arguments)]
-    pub fn spawn_orchestrated_worker(
-        &mut self,
-        orch_id: Option<&str>,
-        host_override: Option<String>,
-        kind: AgentKind,
-        cwd_override: Option<String>,
-        role_label: String,
-        task: String,
-        isolate_worktree: bool,
-        verify_cmd: Option<String>,
-    ) -> Result<serde_json::Value, String> {
-        let orch_idx = if let Some(oid) = orch_id {
-            self.orchestrations.iter().position(|o| o.id == oid)
-        } else {
-            (!self.orchestrations.is_empty()).then_some(0)
-        };
-
-        let (eff_orch_id, cmd_conv_id, default_host, default_cwd) = if let Some(idx) = orch_idx {
-            let o = &self.orchestrations[idx];
-            let cmd = self.conversations.iter().find(|c| c.id == o.commander_conv_id);
-            (
-                o.id.clone(),
-                o.commander_conv_id.clone(),
-                cmd.map(|c| c.host_id.clone()).unwrap_or_else(|| "local".into()),
-                cmd.map(|c| c.cwd.clone()).unwrap_or_else(|| "~".into()),
-            )
-        } else {
-            let oid = format!("orch-ad-hoc-{}", now_unix_secs());
-            let fallback_cmd = self.active_conv_id().unwrap_or_default();
-            self.orchestrations.insert(
-                0,
-                Orchestration {
-                    id: oid.clone(),
-                    title: "自由编排组".into(),
-                    commander_conv_id: fallback_cmd.clone(),
-                    worker_conv_ids: Vec::new(),
-                    auto_report: true,
-                    pending_reports: Vec::new(),
-                    created_at: now_unix_secs(),
-                },
-            );
-            (oid, fallback_cmd, self.launch_host.clone(), self.launch_cwd.text.trim().to_string())
-        };
-
-        let host_id = host_override.unwrap_or(default_host);
-        let cwd = cwd_override
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| if default_cwd.is_empty() { "~".into() } else { default_cwd });
-        let host_name = self
-            .hosts
-            .iter()
-            .find(|h| h.id == host_id)
-            .map(|h| h.display_name.clone())
-            .unwrap_or_else(|| host_id.clone());
-
-        let ts = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
-        let worker_seq = self
-            .orchestrations
-            .iter()
-            .find(|o| o.id == eff_orch_id)
-            .map(|o| o.worker_conv_ids.len() + 1)
-            .unwrap_or(1);
-        let worker_id = format!("w{worker_seq}-{}-{ts}", kind.cli_name());
-        let display_role = if role_label.trim().is_empty() {
-            format!("任务 #{worker_seq}")
-        } else {
-            role_label.trim().to_string()
-        };
-        let title = format!("{display_role} · {}", kind.display_name());
-        let worker_prompt = self.prepend_project_ledger(
-            &cwd,
-            &format!(
-                "[隔离执行子代理 · 角色：{display_role} · 编排 {eff_orch_id}]\n你正在一个与其他代理完全隔离的工作区中执行子任务。\n要求：专注完成下方任务，保持改动克制干净；完成后用简洁中文总结改动文件、关键逻辑与自测结果（方便总控审核）。\n\n任务内容：\n{task}"
-            ),
-        );
-        let init_model = self.launch_models.get(&kind).cloned();
-        let init_perm = self.launch_permission;
-
-        let conv = Conversation {
-            id: worker_id.clone(),
-            host_id: host_id.clone(),
-            host_name: host_name.clone(),
-            kind,
-            cwd: cwd.clone(),
-            title,
-            worktree_branch: String::new(),
-            role: ConvRole::Worker {
-                orch_id: eff_orch_id.clone(),
-                commander_conv_id: cmd_conv_id.clone(),
-                role: display_role.clone(),
-                verify_cmd: verify_cmd.clone(),
-                source_cwd: cwd.clone(),
-                last_verify_ok: None,
-                last_verify_output: String::new(),
-                last_diff_stat: String::new(),
-                last_report_summary: String::new(),
-                reported_turns: 0,
-                completed_turns: 0,
-            },
-            model_override: init_model.clone(),
-            permission: init_perm,
-            session_id: None,
-            history_path: None,
-            run_dir: None,
-            remote_pid: None,
-            input_holder_pid: None,
-            is_attached: false,
-            status: ConvStatus::Starting,
-            loading_history: false,
-            items: vec![
-                ChatItem::Notice {
-                    text: format!(
-                        "↳ 总控派单（{} @ {}）{}",
-                        display_role,
-                        host_name,
-                        verify_cmd
-                            .as_deref()
-                            .map(|v| format!(" · 证据验收：`{v}`"))
-                            .unwrap_or_default()
-                    ),
-                },
-                ChatItem::User { text: task.clone() },
-            ],
-            expanded_groups: HashSet::new(),
-            expanded_items: HashSet::new(),
-            step_card_overrides: HashMap::new(),
-            usage: ContextUsage::default(),
-            live_telemetry: None,
-            loading_telemetry: false,
-            selected_quota_group: None,
-            turn_started_at: Some(now_unix_secs()),
-            last_turn_secs: None,
-            attachments: Vec::new(),
-            draft: String::new(),
-            diff_text: String::new(),
-            worktrees: Vec::new(),
-            last_error: String::new(),
-            pending_followups: Vec::new(),
-            history_epoch: 0,
-            live_write_seq: 0,
-            user_stopped_at: None,
-        };
-
-        self.conversations.insert(0, conv);
-        if let Some(o) = self.orchestrations.iter_mut().find(|o| o.id == eff_orch_id) {
-            o.worker_conv_ids.push(worker_id.clone());
-        }
-
-        // 自动将新增 Worker 排入主从指挥台或自由画布，全量实时可见
-        self.open_commander_bridge_layout(&eff_orch_id);
-
-        if let Some(handle) = self.handle.clone() {
-            let eff_iso = isolate_worktree && cwd != "~";
-            runtime::start_turn_configured(
-                handle,
-                worker_id.clone(),
-                host_id.clone(),
-                kind,
-                cwd.clone(),
-                worker_prompt,
-                None,
-                eff_iso,
-                init_model,
-                init_perm,
-            );
-        }
-
-        Ok(serde_json::json!({
-            "worker_id": worker_id,
-            "orch_id": eff_orch_id,
-            "host": host_id,
-            "agent": kind.cli_name(),
-            "role": display_role,
-            "cwd": cwd,
-            "worktree": isolate_worktree,
-            "verify_cmd": verify_cmd,
-            "status": "started",
-        }))
-    }
-
-    /// 总控向既有隔离 Worker 追加指令/打回修改（复用该 Worker 自己的 `--resume` 或 FIFO）。
-    pub fn send_to_worker(&mut self, worker_id: &str, message: String) -> Result<serde_json::Value, String> {
-        let Some(conv) = self.conversations.iter_mut().find(|c| c.id == worker_id) else {
-            return Err(format!("未找到 Worker：{worker_id}"));
-        };
-        conv.items.push(ChatItem::User { text: message.clone() });
-        let host_id = conv.host_id.clone();
-        let kind = conv.kind;
-        let cwd = conv.cwd.clone();
-        let sid = conv.session_id.clone();
-        if kind == AgentKind::Freehand && conv.status.is_active() {
-            conv.pending_followups.push(message);
-            return Ok(serde_json::json!({
-                "worker_id": worker_id,
-                "dispatched": true,
-                "mode": "queued_after_turn"
-            }));
-        }
-        let can_mid_turn = conv.status.is_active()
-            && conv.kind.accepts_mid_turn_input()
-            && conv.run_dir.is_some()
-            && conv.remote_pid.is_some();
-        let reuse_claude_fifo = !can_mid_turn
-            && conv.status == ConvStatus::Done
-            && conv.kind == AgentKind::Claude
-            && !conv.is_attached
-            && conv.run_dir.is_some()
-            && conv.remote_pid.is_some()
-            && conv.input_holder_pid.is_some();
-        if reuse_claude_fifo {
-            conv.status = ConvStatus::Starting;
-            conv.turn_started_at = Some(now_unix_secs());
-        }
-
-        if let Some(handle) = self.handle.clone() {
-            if can_mid_turn || reuse_claude_fifo {
-                let rdir = conv.run_dir.clone().unwrap();
-                let pid = conv.remote_pid.unwrap();
-                runtime::inject_mid_turn(handle, worker_id.to_string(), host_id, kind, rdir, pid, message);
-            } else {
-                conv.status = ConvStatus::Starting;
-                conv.turn_started_at = Some(now_unix_secs());
-                runtime::start_turn(handle, worker_id.to_string(), host_id, kind, cwd, message, sid, false);
-            }
-        }
-        Ok(serde_json::json!({
-            "worker_id": worker_id,
-            "dispatched": true,
-            "mode": if can_mid_turn { "mid_turn_fifo" } else if reuse_claude_fifo { "idle_fifo_reuse" } else { "resume_turn" }
-        }))
-    }
-
-    /// 将 Worker 的精炼战报投递给总控指挥官：若总控空闲则立刻自动唤醒审核；若总控正忙则入队防撞车。
-    pub fn deliver_worker_report_to_commander(
-        &mut self,
-        orch_id: &str,
-        commander_conv_id: &str,
-        report_text: String,
-    ) {
-        let auto_report = self
-            .orchestrations
-            .iter()
-            .find(|o| o.id == orch_id)
-            .map(|o| o.auto_report)
-            .unwrap_or(true);
-        if !auto_report {
-            return;
-        }
-        let commander_busy = self
-            .conversations
-            .iter()
-            .find(|c| c.id == commander_conv_id)
-            .map(|c| c.status.is_active())
-            .unwrap_or(false);
-
-        if commander_busy {
-            if let Some(o) = self.orchestrations.iter_mut().find(|o| o.id == orch_id) {
-                o.pending_reports.push(report_text);
-            }
-            return;
-        }
-        self.wake_commander_with_message(orch_id, commander_conv_id, report_text);
-    }
-
-    /// 当总控指挥官自身回合结束时，将排队期间到达的 Worker 战报合并一次性唤醒总控审核。
-    pub fn flush_pending_commander_reports(&mut self, orch_id: &str) {
-        let (cmd_id, batch) = {
-            let Some(o) = self.orchestrations.iter_mut().find(|o| o.id == orch_id) else {
-                return;
-            };
-            if o.pending_reports.is_empty() || !o.auto_report {
-                return;
-            }
-            (o.commander_conv_id.clone(), std::mem::take(&mut o.pending_reports))
-        };
-        let merged = if batch.len() == 1 {
-            batch.into_iter().next().unwrap()
-        } else {
-            format!(
-                "以下 {} 个隔离 Worker 在你上一回合期间已完成并产出验收战报：\n\n{}",
-                batch.len(),
-                batch.join("\n\n---\n\n")
-            )
-        };
-        self.wake_commander_with_message(orch_id, &cmd_id, merged);
-    }
-
-    fn wake_commander_with_message(&mut self, orch_id: &str, commander_conv_id: &str, msg: String) {
-        let Some(cmd) = self.conversations.iter_mut().find(|c| c.id == commander_conv_id) else {
-            return;
-        };
-        cmd.items.push(ChatItem::User { text: msg.clone() });
-        cmd.status = ConvStatus::Starting;
-        cmd.turn_started_at = Some(now_unix_secs());
-        let host_id = cmd.host_id.clone();
-        let kind = cmd.kind;
-        let cwd = cmd.cwd.clone();
-        let sid = cmd.session_id.clone();
-        let model_ov = cmd.model_override.clone();
-        let perm = cmd.permission;
-        if let Some(handle) = self.handle.clone() {
-            runtime::start_commander_turn(
-                handle,
-                commander_conv_id.to_string(),
-                host_id,
-                kind,
-                cwd,
-                msg,
-                sid,
-                orch_id.to_string(),
-                model_ov,
-                perm,
-            );
-        }
-    }
-
-    /// 按「主从舰桥」排布打开某场编排（左 38% 总控指挥官 + 右 62% 自动网格铺开全部 Worker）；
-    /// 若当前处于自由画布模式，同时为新增窗口分配不重叠的初始坐标。
-    pub fn open_commander_bridge_layout(&mut self, orch_id: &str) {
-        let Some((cmd_id, workers)) = self.orchestrations.iter().find(|o| o.id == orch_id).map(|o| {
-            let valid_workers: Vec<String> = o
-                .worker_conv_ids
-                .iter()
-                .filter(|wid| self.conversations.iter().any(|c| c.id == **wid))
-                .cloned()
-                .collect();
-            (o.commander_conv_id.clone(), valid_workers)
-        }) else {
-            return;
-        };
-        if !self.conversations.iter().any(|c| c.id == cmd_id) {
-            return;
-        }
-        self.maximized_pane_id = None;
-        self.navigate_with(|st| {
-            let mut saved_drafts = HashMap::new();
-            st.root_pane.collect_inputs_by_conv(&mut saved_drafts);
-            let mut next_id = st.next_pane_id;
-            let mut alloc = || {
-                let id = next_id;
-                next_id += 1;
-                id
-            };
-            let (root, cmd_pane_id) = PaneNode::commander_bridge(&cmd_id, &workers, &mut alloc, &mut saved_drafts);
-            st.next_pane_id = next_id;
-            st.root_pane = root;
-            st.focused_pane_id = cmd_pane_id;
-            st.layout = WorkspaceLayout::Workspace;
-        });
-        self.ensure_floating_layout_for_visible(1040.0, 760.0);
-    }
-
-    /// 人工手动点击「汇报总控」：立即把某个 Worker 当前最新结论推送给其所属总控指挥官。
-    pub fn manual_report_worker_to_commander(&mut self, worker_id: &str) {
-        let info = self.conversations.iter().find(|c| c.id == worker_id).and_then(|c| {
-            if let ConvRole::Worker { orch_id, commander_conv_id, role, last_diff_stat, last_verify_output, .. } = &c.role {
-                let summary = c.final_assistant_summary(1200);
-                let text = format!(
-                    "[人工触发 Worker 战报 · {} · {}]\n主机：{} ｜ 状态：{}\n■ 变更统计：\n{}\n■ 校验：\n{}\n■ 最新结论：\n{}",
-                    c.id,
-                    role,
-                    c.host_id,
-                    c.status.label(),
-                    if last_diff_stat.is_empty() { "（尚未采集）" } else { last_diff_stat.as_str() },
-                    if last_verify_output.is_empty() { "（无）" } else { last_verify_output.as_str() },
-                    summary
-                );
-                Some((orch_id.clone(), commander_conv_id.clone(), text))
-            } else {
-                None
-            }
-        });
-        if let Some((oid, cmd_id, text)) = info {
-            self.deliver_worker_report_to_commander(&oid, &cmd_id, text);
-        }
-    }
-
-    /// 人工点击「合并分支」：在后台合并该 Worker 的隔离 Worktree 分支回源仓库。
-    pub fn trigger_merge_worker_branch(&self, worker_id: &str) {
-        let Some(handle) = self.handle.clone() else { return };
-        let Some(c) = self.conversations.iter().find(|x| x.id == worker_id) else { return };
-        if c.worktree_branch.is_empty() {
-            return;
-        }
-        let wid = c.id.clone();
-        let host_id = c.host_id.clone();
-        let wt_cwd = c.cwd.clone();
-        let branch = c.worktree_branch.clone();
-        let src_cwd = match &c.role {
-            ConvRole::Worker { source_cwd, .. } if !source_cwd.is_empty() => source_cwd.clone(),
-            _ => c.cwd.clone(),
-        };
-        runtime::spawn_bg(async move {
-            let res = runtime::merge_worker_branch(&host_id, &src_cwd, &wt_cwd, &branch).await;
-            handle.update(move |st, tx| {
-                tx.instant();
-                let mut merged_record = false;
-                if let Some(conv) = st.conversations.iter_mut().find(|x| x.id == wid) {
-                    let msg = match res {
-                        Ok((true, detail)) => {
-                            merged_record = true;
-                            format!("✓ 已合并分支 `{branch}` 至主仓\n{detail}")
-                        }
-                        Ok((false, detail)) => format!("合并分支 `{branch}` 存在冲突：\n{detail}"),
-                        Err(e) => format!("合并失败：{e}"),
-                    };
-                    conv.items.push(ChatItem::Notice { text: msg });
-                }
-                if merged_record {
-                    st.ledger.record(&src_cwd, format!("合并分支 {branch}"), format!("已审核合并隔离分支 `{branch}` 至主仓"));
-                }
-            });
-        });
-    }
-
-    // =========================================================================
-    // 自由排布工作区增强：分割线拖拽调比例、窗格互换、最大化、自由浮动画布
-    // =========================================================================
-
-    pub fn set_split_ratio(&mut self, split_id: usize, ratio: f32) {
-        self.root_pane.set_split_ratio(split_id, ratio);
-    }
-
-    pub fn toggle_maximize_pane(&mut self, pane_id: usize) {
-        if self.maximized_pane_id == Some(pane_id) {
-            self.maximized_pane_id = None;
-        } else {
-            self.maximized_pane_id = Some(pane_id);
-            self.focused_pane_id = pane_id;
-        }
-    }
-
-    pub fn swap_pane_with_focused(&mut self, pane_id: usize) {
-        if self.focused_pane_id != pane_id {
-            self.root_pane.swap_leaves(self.focused_pane_id, pane_id);
-        }
-    }
-
-    pub fn bring_floating_to_front(&mut self, conv_id: &str) {
-        self.next_z_order += 1;
-        let z = self.next_z_order;
-        if let Some(fw) = self.floating_windows.get_mut(conv_id) {
-            fw.z_order = z;
-        }
-    }
-
-    /// 为当前工作区可见的全部会话自动生成整齐无遮挡的自由画布坐标（支持一键整理）。
-    pub fn arrange_floating_grid(&mut self, canvas_w: f32, canvas_h: f32) {
-        let mut leaves = Vec::new();
-        self.root_pane.collect_leaves(&mut leaves);
-        let conv_ids: Vec<String> = leaves.into_iter().filter_map(|(_, cid)| cid).collect();
-        if conv_ids.is_empty() {
-            return;
-        }
-        let cw = canvas_w.max(640.0);
-        let ch = canvas_h.max(460.0);
-        let pad = 14.0_f32;
-        let gap = 12.0_f32;
-
-        // 若包含总控指挥官 + Worker，采用经典左帅右将自由布局
-        if let Some(cmd_pos) = conv_ids
-            .iter()
-            .position(|id| self.conversations.iter().any(|c| c.id == *id && c.is_commander()))
-        {
-            let cmd_id = conv_ids[cmd_pos].clone();
-            let others: Vec<String> = conv_ids.iter().filter(|id| **id != cmd_id).cloned().collect();
-            let cmd_w = if others.is_empty() { (cw - pad * 2.0).min(860.0) } else { (cw - pad * 2.0 - gap) * 0.38 };
-            self.next_z_order += 1;
-            self.floating_windows.insert(
-                cmd_id,
-                FloatingWindow {
-                    x: pad,
-                    y: pad,
-                    w: cmd_w.max(300.0),
-                    h: (ch - pad * 2.0).max(320.0),
-                    z_order: self.next_z_order,
-                },
-            );
-            if !others.is_empty() {
-                let rx = pad + cmd_w + gap;
-                let rw = (cw - rx - pad).max(320.0);
-                let cols = (others.len() as f32).sqrt().ceil() as usize;
-                let rows = others.len().div_ceil(cols);
-                let cell_w = ((rw - gap * (cols.saturating_sub(1) as f32)) / cols as f32).max(260.0);
-                let cell_h = (((ch - pad * 2.0) - gap * (rows.saturating_sub(1) as f32)) / rows as f32).max(220.0);
-                for (i, cid) in others.into_iter().enumerate() {
-                    let c_i = i % cols;
-                    let r_i = i / cols;
-                    self.next_z_order += 1;
-                    self.floating_windows.insert(
-                        cid,
-                        FloatingWindow {
-                            x: rx + c_i as f32 * (cell_w + gap),
-                            y: pad + r_i as f32 * (cell_h + gap),
-                            w: cell_w,
-                            h: cell_h,
-                            z_order: self.next_z_order,
-                        },
-                    );
-                }
-            }
-            return;
-        }
-
-        let cols = (conv_ids.len() as f32).sqrt().ceil() as usize;
-        let rows = conv_ids.len().div_ceil(cols);
-        let cell_w = (((cw - pad * 2.0) - gap * (cols.saturating_sub(1) as f32)) / cols as f32).max(280.0);
-        let cell_h = (((ch - pad * 2.0) - gap * (rows.saturating_sub(1) as f32)) / rows as f32).max(240.0);
-        for (i, cid) in conv_ids.into_iter().enumerate() {
-            let c_i = i % cols;
-            let r_i = i / cols;
-            self.next_z_order += 1;
-            self.floating_windows.insert(
-                cid,
-                FloatingWindow {
-                    x: pad + c_i as f32 * (cell_w + gap),
-                    y: pad + r_i as f32 * (cell_h + gap),
-                    w: cell_w,
-                    h: cell_h,
-                    z_order: self.next_z_order,
-                },
-            );
-        }
-    }
-
-    pub fn ensure_floating_layout_for_visible(&mut self, canvas_w: f32, canvas_h: f32) {
-        let mut leaves = Vec::new();
-        self.root_pane.collect_leaves(&mut leaves);
-        let missing = leaves
-            .iter()
-            .filter_map(|(_, cid)| cid.as_ref())
-            .any(|cid| !self.floating_windows.contains_key(cid));
-        if missing {
-            self.arrange_floating_grid(canvas_w, canvas_h);
-        }
-    }
-
-    // =========================================================================
-    // 板块二：多代理同框自由讨论室（支持跨主机混合编队 + 一键转交指挥官）
-    // =========================================================================
-
-    pub fn open_room_view(&mut self, room_id: Option<String>) {
-        self.navigate_with(|st| {
-            st.active_room_id = room_id;
-            st.layout = WorkspaceLayout::Room;
-        });
-    }
-
-    pub fn launch_discussion_room(&mut self) -> Option<String> {
-        let topic = self.room_draft.topic.text.trim().to_string();
-        if topic.is_empty() {
-            return None;
-        }
-        let cwd = {
-            let t = self.room_draft.cwd.text.trim();
-            if t.is_empty() { self.default_cwd_for_host("local") } else { t.to_string() }
-        };
-        let mut participants = Vec::new();
-        for (idx, m) in self.room_draft.members.iter().enumerate() {
-            if !m.enabled {
-                continue;
-            }
-            let hname = self
-                .hosts
-                .iter()
-                .find(|h| h.id == m.host_id)
-                .map(|h| h.display_name.clone())
-                .unwrap_or_else(|| m.host_id.clone());
-            let p_cwd = if m.host_id == "local" {
-                cwd.clone()
-            } else {
-                self.default_cwd_for_host(&m.host_id)
-            };
-            participants.push(RoomParticipant {
-                id: format!("p-{idx}-{}", m.kind.cli_name()),
-                alias: m.alias.clone(),
-                host_id: m.host_id.clone(),
-                host_name: hname,
-                kind: m.kind,
-                cwd: p_cwd,
-                persona: m.persona.clone(),
-                session_id: None,
-                last_seen_idx: 0,
-                responded_at_len: None,
-                status: ParticipantStatus::Idle,
-                tokens_used: 0,
-            });
-        }
-        if participants.len() < 2 {
-            return None;
-        }
-
-        let ts = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
-        let room_id = format!("room-{ts}");
-        let members_desc = participants
-            .iter()
-            .map(|p| format!("{} ({}@{})", p.alias, p.kind.short_badge(), p.host_name))
-            .collect::<Vec<_>>()
-            .join(" · ");
-
-        let room = DiscussionRoom {
-            id: room_id.clone(),
-            topic: topic.clone(),
-            cwd: cwd.clone(),
-            mode: self.room_draft.mode,
-            read_only_guard: self.room_draft.read_only_guard,
-            max_turns: self.room_draft.max_turns.clamp(4, 40),
-            agent_turns_used: 0,
-            status: RoomStatus::Running,
-            end_reason: String::new(),
-            participants,
-            messages: vec![RoomMessage {
-                id: 0,
-                speaker_id: "sys".into(),
-                speaker_name: "系统".into(),
-                speaker_kind: None,
-                host_name: String::new(),
-                is_user: false,
-                is_summary: false,
-                is_system: true,
-                activities: Vec::new(),
-                expanded_activities: false,
-                text: format!(
-                    "讨论室已开启（{} · {}）：{}",
-                    self.room_draft.mode.label(),
-                    if self.room_draft.read_only_guard { "只读取证" } else { "读写开放" },
-                    members_desc
-                ),
-                ts: now_unix_secs(),
-                streaming: false,
-            }],
-            summary: String::new(),
-            proposed_actions: Vec::new(),
-            project_memory_context: self.ledger.format_context_block(&cwd),
-            input: TextEdit::new(""),
-            next_turn_cursor: 0,
-            priority_queue: Vec::new(),
-            created_at: now_unix_secs(),
-        };
-
-        self.rooms.insert(0, room);
-        self.room_draft.topic = TextEdit::new("");
-        self.open_room_view(Some(room_id.clone()));
-
-        if let Some(handle) = self.handle.clone() {
-            room::start_room_loop(handle, room_id.clone());
-        }
-        Some(room_id)
-    }
-
-    /// 用户在讨论室底栏发言插话（支持 `@代理`/`@别名` 定向点名，自动唤醒讨论）。
-    pub fn send_room_user_message(&mut self, room_id: &str) {
-        let Some(r) = self.rooms.iter_mut().find(|x| x.id == room_id) else {
-            return;
-        };
-        let text = r.input.text.trim().to_string();
-        if text.is_empty() {
-            return;
-        }
-        r.input = TextEdit::new("");
-        let id = r.messages.len();
-        r.messages.push(RoomMessage {
-            id,
-            speaker_id: "user".into(),
-            speaker_name: "你".into(),
-            speaker_kind: None,
-            host_name: String::new(),
-            is_user: true,
-            is_summary: false,
-            is_system: false,
-            activities: Vec::new(),
-            expanded_activities: false,
-            text: text.clone(),
-            ts: now_unix_secs(),
-            streaming: false,
-        });
-        let mentions = room::extract_mentions(&text, &r.participants);
-        for m in mentions {
-            if !r.priority_queue.contains(&m) {
-                r.priority_queue.push(m);
-            }
-        }
-        // 新插话打破之前的 PASS 稳态，若已暂停/结束则重启调度循环
-        for p in &mut r.participants {
-            if p.status == ParticipantStatus::Passed {
-                p.status = ParticipantStatus::Idle;
-            }
-        }
-        let need_restart = r.status != RoomStatus::Running;
-        if r.agent_turns_used >= r.max_turns {
-            r.max_turns += 6;
-        }
-        r.status = RoomStatus::Running;
-        r.end_reason.clear();
-        if need_restart {
-            if let Some(handle) = self.handle.clone() {
-                room::start_room_loop(handle, room_id.to_string());
-            }
-        }
-    }
-
-    pub fn toggle_room_pause(&mut self, room_id: &str) {
-        let Some(r) = self.rooms.iter_mut().find(|x| x.id == room_id) else {
-            return;
-        };
-        if r.status == RoomStatus::Running {
-            room::abort_room_task(room_id);
-            r.status = RoomStatus::Paused;
-            r.end_reason = "用户暂停".into();
-            for p in &mut r.participants {
-                if matches!(p.status, ParticipantStatus::Thinking | ParticipantStatus::Speaking) {
-                    p.status = ParticipantStatus::Idle;
-                }
-            }
-        } else if matches!(r.status, RoomStatus::Paused | RoomStatus::Finished) {
-            if r.agent_turns_used >= r.max_turns {
-                r.max_turns += 6;
-            }
-            r.status = RoomStatus::Running;
-            r.end_reason.clear();
-            if let Some(handle) = self.handle.clone() {
-                room::start_room_loop(handle, room_id.to_string());
-            }
-        }
-    }
-
-    pub fn finish_and_summarize_room(&mut self, room_id: &str) {
-        room::abort_room_task(room_id);
-        if let Some(r) = self.rooms.iter_mut().find(|x| x.id == room_id) {
-            r.end_reason = "用户结束并整理纪要".into();
-        }
-        if let Some(handle) = self.handle.clone() {
-            let rid = room_id.to_string();
-            runtime::spawn_bg(async move {
-                room::run_room_summary(handle, rid).await;
-            });
-        }
-    }
-
-    /// 闭环打通：一键将讨论室结论/纪要转交给总控指挥官拆单执行！
-    pub fn handoff_room_to_commander(&mut self, room_id: &str) {
-        let Some((cwd, brief)) = self
-            .rooms
-            .iter()
-            .find(|r| r.id == room_id)
-            .map(|r| (r.cwd.clone(), r.export_handoff_brief()))
-        else {
-            return;
-        };
-        room::abort_room_task(room_id);
-        if let Some(r) = self.rooms.iter_mut().find(|r| r.id == room_id) {
-            if r.status == RoomStatus::Running {
-                r.status = RoomStatus::Finished;
-                r.end_reason = "已转交总控指挥官执行".into();
-            }
-        }
-        let cmd_kind = self.launch_commander_agent;
-        let cmd_host = self.launch_host.clone();
-        self.launch_commander_session(cmd_host, cmd_kind, cwd, brief);
-    }
 }
 
 fn app_setup(st: &mut State, waker: rune::Waker) {
@@ -2849,7 +1099,6 @@ fn run_headless_daemon() -> i32 {
 
     let sock = ctl::start_control_server_ex(handle.clone(), true);
     state.probe_all_hosts();
-    runtime::start_background_poller(handle.clone());
     eprintln!("[conch-rune headless] 控制面已启动：{}", sock.display());
 
     runtime::runtime().block_on(async move {
@@ -2883,7 +1132,6 @@ fn main() {
     let gui_handle = app.handle();
     let handle = StateHandle::Gui(gui_handle.clone());
     let ready_handle = handle.clone();
-    let poll_handle = handle.clone();
     let ctl_handle = handle.clone();
     let desktop_bridge = desktop::init(gui_handle);
     let init_desktop = desktop_bridge.clone();
@@ -2915,8 +1163,9 @@ fn main() {
             s.probe_all_hosts();
             tx.instant();
         });
-        runtime::start_background_poller(poll_handle.clone());
     })
+    // 窗口级按键捕获：不依赖焦点（全屏预览的 Esc/缩放等快捷键在点击空白失焦后也要生效）
+    .on_key_capture(view::on_key_preview)
     .run();
     // GUI 退出时若独立无头守护存活，自动将 rune-ctl.sock 软链恢复指回无头守护
     ctl::restore_headless_symlink_if_alive();
@@ -2925,6 +1174,7 @@ fn main() {
 #[cfg(test)]
 mod nav_tests {
     use super::*;
+    use crate::room::RoomStatus;
 
     fn dummy_conv(id: &str) -> Conversation {
         Conversation {
@@ -2943,7 +1193,6 @@ mod nav_tests {
             run_dir: None,
             remote_pid: None,
             input_holder_pid: None,
-            is_attached: false,
             status: ConvStatus::Idle,
             loading_history: false,
             items: Vec::new(),
@@ -3136,7 +1385,7 @@ mod nav_tests {
         assert_eq!(st.orchestrations.len(), 1);
         let oid = st.orchestrations[0].id.clone();
 
-        // 模拟跨主机派发两个隔离 Worker（local Claude + server-1 Codex）
+        // 模拟跨主机派发两个隔离 Worker（local Claude + OCI Codex）
         let w1 = st
             .spawn_orchestrated_worker(
                 Some(&oid),
@@ -3152,7 +1401,7 @@ mod nav_tests {
         let w2 = st
             .spawn_orchestrated_worker(
                 Some(&oid),
-                Some("server-1".into()),
+                Some("OCI".into()),
                 AgentKind::Codex,
                 Some("/srv/app".into()),
                 "单测审计".into(),

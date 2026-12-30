@@ -178,6 +178,7 @@ struct AgentWorktreePanel: View {
                         .foregroundStyle(.secondary)
                 }
                 .menuStyle(.button)
+                .disabled(loadingDiff != nil || merging != nil)
             }
         }
         .padding(.horizontal, 10)
@@ -188,21 +189,27 @@ struct AgentWorktreePanel: View {
     private func load() async {
         guard !base.isEmpty else {
             entries = []
+            loading = false
             return
         }
         loading = true
         error = nil
         do {
             let output = try await connection.capture(AgentScripts.worktreeList(cwd: base), timeout: 30)
+            guard !Task.isCancelled else { return }
             isRepo = !output.contains("@@NOTGIT")
             entries = isRepo ? WorktreeEntry.parse(output) : []
+        } catch is CancellationError {
+            return
         } catch {
+            guard !Task.isCancelled else { return }
             self.error = TerminalSession.describe(error)
         }
         loading = false
     }
 
     private func merge(_ entry: WorktreeEntry, remove: Bool) async {
+        guard merging == nil, loadingDiff == nil else { return }
         merging = entry.path
         notice = nil
         defer { merging = nil }
@@ -241,6 +248,7 @@ struct AgentWorktreePanel: View {
     }
 
     private func loadDiff(_ entry: WorktreeEntry) async {
+        guard loadingDiff == nil, merging == nil else { return }
         loadingDiff = entry.path
         defer { loadingDiff = nil }
         do {

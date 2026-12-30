@@ -7,6 +7,7 @@ struct KeysView: View {
     @Query(sort: \SSHKey.createdAt) private var keys: [SSHKey]
     @State private var sheet: KeySheet?
     @State private var copiedKeyID: UUID?
+    @State private var errorMessage: String?
 
     enum KeySheet: String, Identifiable {
         case generate, importKey
@@ -38,6 +39,11 @@ struct KeysView: View {
             }
         }
         .navigationTitle("密钥")
+        .alert("删除失败", isPresented: Binding(get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(errorMessage ?? "")
+        }
         #if os(macOS)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             HStack {
@@ -88,10 +94,16 @@ struct KeysView: View {
     }
 
     private func delete(_ key: SSHKey) {
+        modelContext.delete(key)
+        do {
+            try modelContext.save()
+        } catch {
+            modelContext.rollback()
+            errorMessage = error.localizedDescription
+            return
+        }
         Keychain.delete(key.privateKeyAccount)
         Keychain.delete(key.passphraseAccount)
-        modelContext.delete(key)
-        try? modelContext.save()
     }
 }
 
@@ -132,6 +144,7 @@ struct GenerateKeyView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @State private var name = "Conch"
+    @State private var errorMessage: String?
 
     var body: some View {
         Form {
@@ -141,6 +154,13 @@ struct GenerateKeyView: View {
                 Text("会生成一把 Ed25519 密钥，私钥只保存在本机钥匙串中。生成后拷贝公钥，追加到服务器的 ~/.ssh/authorized_keys 即可。")
             }
             .conchCard()
+            if let errorMessage {
+                Section {
+                    Label(errorMessage, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.red)
+                }
+                .conchCard()
+            }
         }
         .conchGroupedBackground()
         .formStyle(.grouped)
@@ -154,16 +174,25 @@ struct GenerateKeyView: View {
     }
 
     private func generate() {
+        errorMessage = nil
         let pair = KeyManager.generateEd25519(comment: name)
         let key = SSHKey(name: name, keyType: "ssh-ed25519", publicKey: pair.publicKey)
         do {
             try Keychain.set(pair.privateKey, for: key.privateKeyAccount)
-            modelContext.insert(key)
-            try? modelContext.save()
-            dismiss()
         } catch {
-            // Keychain writes essentially only fail when the device is locked.
+            errorMessage = error.localizedDescription
+            return
         }
+        modelContext.insert(key)
+        do {
+            try modelContext.save()
+        } catch {
+            Keychain.delete(key.privateKeyAccount)
+            modelContext.rollback()
+            errorMessage = error.localizedDescription
+            return
+        }
+        dismiss()
     }
 }
 
@@ -234,6 +263,7 @@ struct ImportKeyView: View {
     }
 
     private func save() {
+        errorMessage = nil
         do {
             let info = try KeyManager.inspect(pem)
             let key = SSHKey(
@@ -242,8 +272,13 @@ struct ImportKeyView: View {
                 publicKey: info.publicKey
             )
             try Keychain.set(pem.trimmingCharacters(in: .whitespacesAndNewlines) + "\n", for: key.privateKeyAccount)
-            if info.isEncrypted, !passphrase.isEmpty {
-                try Keychain.set(passphrase, for: key.passphraseAccount)
+            do {
+                if info.isEncrypted, !passphrase.isEmpty {
+                    try Keychain.set(passphrase, for: key.passphraseAccount)
+                }
+            } catch {
+                Keychain.delete(key.privateKeyAccount)
+                throw error
             }
             // Make sure the key actually decrypts before keeping it.
             do {
@@ -254,7 +289,14 @@ struct ImportKeyView: View {
                 throw error
             }
             modelContext.insert(key)
-            try? modelContext.save()
+            do {
+                try modelContext.save()
+            } catch {
+                modelContext.rollback()
+                Keychain.delete(key.privateKeyAccount)
+                Keychain.delete(key.passphraseAccount)
+                throw error
+            }
             dismiss()
         } catch {
             errorMessage = error.localizedDescription

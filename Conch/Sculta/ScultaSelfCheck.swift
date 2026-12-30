@@ -2,7 +2,7 @@
 // on a real device and writes the result to Documents/sculta-selfcheck.txt, so the
 // engine (a Rust static library) can be verified over USB without touching the UI.
 // Not compiled into Release builds.
-#if DEBUG && os(iOS) && CONCH_SCULTA
+#if DEBUG && os(iOS)
 import Foundation
 
 @MainActor

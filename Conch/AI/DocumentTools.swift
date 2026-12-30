@@ -299,61 +299,89 @@ extension AgentToolbox {
     private func editPDF(_ file: DeviceFile, _ operations: [JSONValue]) throws -> (Data, [String]) {
         var source = try Data(contentsOf: file.url)
         var notes: [String] = []
-        // Rewriting the page text goes first (PDFium), then the PDFKit edits on its result.
-        let replacements = operations.filter { $0["op"]?.string == "replace_text" }.map {
-            PDFTextEditor.Replacement(find: $0["find"]?.string ?? "", text: $0["text"]?.string ?? $0["replace"]?.string ?? "")
+        var document: PDFDocument?
+        var replacements: [PDFTextEditor.Replacement] = []
+
+        func pdf() throws -> PDFDocument {
+            if let document { return document }
+            guard let opened = PDFDocument(data: source) else { throw ToolError("打不开这个 PDF") }
+            if opened.isLocked { throw ToolError("这个 PDF 有密码，请用户先解除") }
+            document = opened
+            return opened
         }
-        if !replacements.isEmpty {
+        /// Consecutive replace_text operations run as one PDFium pass; before any other
+        /// operation (or at the end) the current batch is written back to `source`.
+        func flushReplacements() throws {
+            guard !replacements.isEmpty else { return }
             guard replacements.allSatisfy({ !$0.find.isEmpty }) else { throw ToolError("replace_text 需要 find") }
-            (source, notes) = try PDFTextEditor.replace(in: source, replacements)
+            if document != nil {
+                guard let saved = document?.dataRepresentation() else { throw ToolError("保存 PDF 失败") }
+                source = saved
+                document = nil
+            }
+            let (updated, added) = try PDFTextEditor.replace(in: source, replacements)
+            source = updated
+            notes += added
+            replacements.removeAll()
         }
-        let operations = operations.filter { $0["op"]?.string != "replace_text" }
-        guard let document = PDFDocument(data: source) else { throw ToolError("打不开这个 PDF") }
-        if document.isLocked { throw ToolError("这个 PDF 有密码，请用户先解除") }
         /// [2, 5], 2, "2", "2,5" or "3-6".
-        func numbers(_ value: JSONValue?) -> [Int] {
+        func numbers(_ value: JSONValue?) -> [ClosedRange<Int>] {
             switch value {
             case .array(let items)?:
                 return items.flatMap { numbers($0) }
             case .string(let text)?:
-                return text.split(whereSeparator: { ",，、 ".contains($0) }).flatMap { part -> [Int] in
+                return text.split(whereSeparator: { ",，、 ".contains($0) }).flatMap { part -> [ClosedRange<Int>] in
                     let bounds = part.split(separator: "-").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
-                    if bounds.count == 2, bounds[0] <= bounds[1] { return Array(bounds[0]...bounds[1]) }
-                    return bounds.count == 1 ? bounds : []
+                    if bounds.count == 2, bounds[0] <= bounds[1] { return [bounds[0]...bounds[1]] }
+                    return bounds.count == 1 ? [bounds[0]...bounds[0]] : []
                 }
             default:
-                return value?.int.map { [$0] } ?? []
+                return value?.int.map { [$0...$0] } ?? []
             }
         }
-        func pages(_ value: JSONValue?, defaultAll: Bool = false) throws -> [Int] {
-            let list = numbers(value)
-            if list.isEmpty {
+        func pages(_ value: JSONValue?, in document: PDFDocument, defaultAll: Bool = false) throws -> [Int] {
+            let pageCount = document.pageCount
+            guard (0...1_000_000).contains(pageCount) else { throw ToolError("PDF 页数异常") }
+            let ranges = numbers(value)
+            if ranges.isEmpty {
                 guard defaultAll else { throw ToolError("需要 pages（页码列表，从 1 开始）") }
-                return Array(1...max(document.pageCount, 1))
+                return Array(1...max(pageCount, 1))
             }
-            if let bad = list.first(where: { $0 < 1 || $0 > document.pageCount }) { throw ToolError("没有第 \(bad) 页（共 \(document.pageCount) 页）") }
-            return list
+            for range in ranges where range.lowerBound < 1 || range.upperBound > pageCount {
+                let bad = range.lowerBound < 1 ? range.lowerBound : range.upperBound
+                throw ToolError("没有第 \(bad) 页（共 \(pageCount) 页）")
+            }
+            return ranges.flatMap { Array($0) }
         }
-        func page(_ value: JSONValue?) throws -> PDFPage {
+        func page(_ value: JSONValue?, in document: PDFDocument) throws -> PDFPage {
             let number = value?.int ?? 1
             guard let page = document.page(at: number - 1) else { throw ToolError("没有第 \(number) 页（共 \(document.pageCount) 页）") }
             return page
         }
         for operation in operations {
+            if operation["op"]?.string == "replace_text" {
+                replacements.append(PDFTextEditor.Replacement(
+                    find: operation["find"]?.string ?? "",
+                    text: operation["text"]?.string ?? operation["replace"]?.string ?? ""
+                ))
+                continue
+            }
+            try flushReplacements()
+            let document = try pdf()
             switch operation["op"]?.string {
             case "delete_pages":
-                let list = Set(try pages(operation["pages"] ?? operation["page"]))
+                let list = Set(try pages(operation["pages"] ?? operation["page"], in: document))
                 guard list.count < document.pageCount else { throw ToolError("不能删掉所有页") }
                 for number in list.sorted(by: >) { document.removePage(at: number - 1) }
                 notes.append(String(localized: "删除了 \(list.count) 页，还剩 \(document.pageCount) 页"))
             case "keep_pages":
-                let keep = Set(try pages(operation["pages"] ?? operation["page"]))
+                let keep = Set(try pages(operation["pages"] ?? operation["page"], in: document))
                 for number in (1...document.pageCount).reversed() where !keep.contains(number) { document.removePage(at: number - 1) }
                 notes.append(String(localized: "只保留了 \(document.pageCount) 页"))
             case "rotate":
                 let degrees = operation["degrees"]?.int ?? 90
                 guard degrees % 90 == 0 else { throw ToolError("degrees 只能是 90 的倍数") }
-                let list = try pages(operation["pages"] ?? operation["page"], defaultAll: true)
+                let list = try pages(operation["pages"] ?? operation["page"], in: document, defaultAll: true)
                 for number in list {
                     if let page = document.page(at: number - 1) { page.rotation = ((page.rotation + degrees) % 360 + 360) % 360 }
                 }
@@ -375,7 +403,7 @@ extension AgentToolbox {
                 notes.append(String(localized: "高亮了 \(count) 处“\(find)”"))
             case "add_text":
                 guard let text = operation["text"]?.string, !text.isEmpty else { throw ToolError("add_text 需要 text") }
-                let target = try page(operation["page"])
+                let target = try page(operation["page"], in: document)
                 let size = CGFloat(operation["size"]?.int ?? 12)
                 let font = PlatformFont.systemFont(ofSize: size)
                 let measured = (text as NSString).boundingRect(with: CGSize(width: 460, height: 2000), options: [.usesLineFragmentOrigin],
@@ -396,7 +424,7 @@ extension AgentToolbox {
                 notes.append(String(localized: "在第 \(operation["page"]?.int ?? 1) 页加了文字"))
             case "add_note":
                 guard let text = operation["text"]?.string, !text.isEmpty else { throw ToolError("add_note 需要 text") }
-                let target = try page(operation["page"])
+                let target = try page(operation["page"], in: document)
                 let box = target.bounds(for: .cropBox)
                 let note = PDFAnnotation(bounds: CGRect(x: box.maxX - 48, y: box.maxY - 48, width: 24, height: 24), forType: .text, withProperties: nil)
                 note.contents = text
@@ -430,7 +458,8 @@ extension AgentToolbox {
                 throw ToolError("PDF 不支持操作 \(other ?? "（没写 op）")，可用 replace_text、delete_pages、keep_pages、rotate、highlight、add_text、add_note、fill、append")
             }
         }
-        guard let data = document.dataRepresentation() else { throw ToolError("保存 PDF 失败") }
+        try flushReplacements()
+        guard let data = try pdf().dataRepresentation() else { throw ToolError("保存 PDF 失败") }
         return (data, notes)
     }
 }

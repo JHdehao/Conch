@@ -562,7 +562,6 @@ pub fn start_room_loop(handle: StateHandle, room_id: String) {
                 let prompt = build_participant_prompt(room, &room.participants[p_idx]);
                 let p = &mut room.participants[p_idx];
                 p.status = ParticipantStatus::Thinking;
-                let msg_id = room.messages.len();
                 let snapshot = TurnJob {
                     participant_id: p.id.clone(),
                     alias: p.alias.clone(),
@@ -574,7 +573,6 @@ pub fn start_room_loop(handle: StateHandle, room_id: String) {
                     read_only,
                     prompt,
                     seen_before_turn: room.messages.len(),
-                    draft_msg_id: msg_id,
                 };
                 let _ = tx.send(StepDecision::RunTurn(snapshot));
             });
@@ -593,7 +591,6 @@ pub fn start_room_loop(handle: StateHandle, room_id: String) {
                     let hname_ev = job.host_name.clone();
                     let kind_ev = job.kind;
                     let mut live_msg_inserted = false;
-                    let mut live_msg_id = job.draft_msg_id;
                     let mut pending_activities: Vec<ChatItem> = Vec::new();
                     let mut text_buf = String::new();
 
@@ -615,10 +612,16 @@ pub fn start_room_loop(handle: StateHandle, room_id: String) {
                                     if live_msg_inserted {
                                         let acts = pending_activities.clone();
                                         let rid_u = rid_ev.clone();
+                                        let pid_u = pid_ev.clone();
                                         h_ev.update(move |st, ui_tx| {
                                             ui_tx.instant();
                                             if let Some(r) = st.rooms.iter_mut().find(|x| x.id == rid_u) {
-                                                if let Some(m) = r.messages.iter_mut().find(|m| m.id == live_msg_id) {
+                                                if let Some(m) = r
+                                                    .messages
+                                                    .iter_mut()
+                                                    .rev()
+                                                    .find(|m| m.streaming && m.speaker_id == pid_u)
+                                                {
                                                     m.activities = acts;
                                                 }
                                             }
@@ -680,7 +683,6 @@ pub fn start_room_loop(handle: StateHandle, room_id: String) {
                                                 });
                                             }
                                         });
-                                        live_msg_id = job.draft_msg_id;
                                     } else if live_msg_inserted {
                                         let cleaned = strip_speaker_prefix(&alias_ev, &text_buf);
                                         let rid_u = rid_ev.clone();
@@ -716,14 +718,25 @@ pub fn start_room_loop(handle: StateHandle, room_id: String) {
                                         r.messages.remove(pos);
                                     }
                                     let cur_len = r.messages.len();
+                                    let has_mid_turn_other = r
+                                        .messages
+                                        .iter()
+                                        .skip(job.seen_before_turn)
+                                        .any(|m| !m.is_system && m.speaker_id != job.participant_id);
                                     if let Some(p) = r.participants.iter_mut().find(|x| x.id == job.participant_id) {
                                         if let Some(sid) = new_sid {
                                             p.session_id = Some(sid);
                                         }
                                         p.tokens_used = p.tokens_used.saturating_add(tokens);
-                                        p.last_seen_idx = cur_len;
-                                        p.responded_at_len = Some(cur_len);
-                                        p.status = ParticipantStatus::Passed;
+                                        if has_mid_turn_other {
+                                            p.last_seen_idx = job.seen_before_turn.min(cur_len);
+                                            p.responded_at_len = Some(job.seen_before_turn.min(cur_len));
+                                            p.status = ParticipantStatus::Idle;
+                                        } else {
+                                            p.last_seen_idx = cur_len;
+                                            p.responded_at_len = Some(cur_len);
+                                            p.status = ParticipantStatus::Passed;
+                                        }
                                     }
                                 } else {
                                     if let Some(m) = r.messages.iter_mut().rev().find(|m| m.streaming && m.speaker_id == job.participant_id) {
@@ -750,6 +763,11 @@ pub fn start_room_loop(handle: StateHandle, room_id: String) {
                                     }
                                     r.agent_turns_used += 1;
                                     let cur_len = r.messages.len();
+                                    let has_mid_turn_other = r
+                                        .messages
+                                        .iter()
+                                        .skip(job.seen_before_turn)
+                                        .any(|m| !m.is_system && m.speaker_id != job.participant_id);
                                     // 扫描发言中是否 @ 了其他成员，加入优先队列
                                     let mentions = extract_mentions(&clean_text, &r.participants);
                                     for mpid in mentions {
@@ -762,12 +780,16 @@ pub fn start_room_loop(handle: StateHandle, room_id: String) {
                                             p.session_id = Some(sid);
                                         }
                                         p.tokens_used = p.tokens_used.saturating_add(tokens);
-                                        p.last_seen_idx = cur_len;
-                                        p.responded_at_len = Some(cur_len);
+                                        if has_mid_turn_other {
+                                            p.last_seen_idx = job.seen_before_turn.min(cur_len);
+                                            p.responded_at_len = Some(job.seen_before_turn.min(cur_len));
+                                        } else {
+                                            p.last_seen_idx = cur_len;
+                                            p.responded_at_len = Some(cur_len);
+                                        }
                                         p.status = ParticipantStatus::Idle;
                                     }
                                 }
-                                let _ = job.seen_before_turn;
                             }
                             Err(err) => {
                                 if let Some(pos) = r.messages.iter().rposition(|m| m.streaming && m.speaker_id == job.participant_id) {
@@ -789,9 +811,11 @@ pub fn start_room_loop(handle: StateHandle, room_id: String) {
                                     ts: now_unix_secs(),
                                     streaming: false,
                                 });
+                                r.agent_turns_used += 1;
                                 let new_len = r.messages.len();
                                 if let Some(p) = r.participants.iter_mut().find(|x| x.id == job.participant_id) {
                                     p.status = ParticipantStatus::Error;
+                                    p.last_seen_idx = new_len;
                                     p.responded_at_len = Some(new_len);
                                 }
                             }
@@ -896,7 +920,6 @@ struct TurnJob {
     read_only: bool,
     prompt: String,
     seen_before_turn: usize,
-    draft_msg_id: usize,
 }
 
 #[cfg(test)]
@@ -932,8 +955,8 @@ mod tests {
                 RoomParticipant {
                     id: "p2".into(),
                     alias: "Claude·实战派".into(),
-                    host_id: "server-1".into(),
-                    host_name: "server-1".into(),
+                    host_id: "OCI".into(),
+                    host_name: "OCI".into(),
                     kind: AgentKind::Claude,
                     cwd: "/srv/app".into(),
                     persona: "实战".into(),
@@ -971,7 +994,7 @@ mod tests {
                     is_system: false,
                     activities: Vec::new(),
                     expanded_activities: false,
-                    text: "@Claude 你在 server-1 节点上怎么看？".into(),
+                    text: "@Claude 你在 OCI 节点上怎么看？".into(),
                     ts: 2,
                     streaming: false,
                 },
@@ -1004,7 +1027,7 @@ mod tests {
         // p2 已有 session_id 且 last_seen_idx=1，应只收到增量第 2 条消息
         let delta_prompt = build_participant_prompt(&room, &room.participants[1]);
         assert!(delta_prompt.contains("[讨论室新增发言]"));
-        assert!(delta_prompt.contains("你在 server-1 节点上怎么看"));
+        assert!(delta_prompt.contains("你在 OCI 节点上怎么看"));
         assert!(!delta_prompt.contains("我建议用 Unix Socket 控制面"));
 
         // p1 尚无 session_id，应收到完整引导+全部消息

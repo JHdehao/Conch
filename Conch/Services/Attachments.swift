@@ -44,7 +44,12 @@ struct Attachment: Identifiable, Hashable, Codable, Sendable {
 
     /// The local copy; nil for an attachment only known from a server's history.
     var localURL: URL? {
-        let url = AttachmentStore.directory.appending(path: id.uuidString, directoryHint: .isDirectory).appending(path: name)
+        var cleaned = URL(fileURLWithPath: name).lastPathComponent
+            .replacingOccurrences(of: "\0", with: "")
+            .replacingOccurrences(of: "/", with: "")
+            .replacingOccurrences(of: "\\", with: "")
+        if cleaned.isEmpty || cleaned == "." || cleaned == ".." { cleaned = "attachment" }
+        let url = AttachmentStore.directory.appending(path: id.uuidString, directoryHint: .isDirectory).appending(path: cleaned)
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
@@ -122,12 +127,12 @@ enum AttachmentStore {
     static func importFile(at url: URL) throws -> Attachment {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
         let type = (try? url.resourceValues(forKeys: [.contentTypeKey]).contentType) ?? UTType(filenameExtension: url.pathExtension) ?? .data
+        guard size <= fileLimit else { throw AttachmentError.tooLarge(url.lastPathComponent, "100 MB") }
         if type.conforms(to: .image), let data = try? Data(contentsOf: url) {
             return try importImage(data, name: url.deletingPathExtension().lastPathComponent)
         }
-        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-        guard size <= fileLimit else { throw AttachmentError.tooLarge(url.lastPathComponent, "100 MB") }
         var attachment = Attachment(name: safeName(url.lastPathComponent), typeIdentifier: type.identifier, byteCount: size)
         let target = try folder(for: attachment).appending(path: attachment.name)
         do {

@@ -79,6 +79,35 @@ struct ComputersHubView: View {
         return orderedHosts.filter { !foldedIDs.contains($0.id) }
     }
 
+    /// 删除主机时联动清理该主机的 TailRemote 配置（含 Keychain Token）、
+    /// AI 会话/连接与按主机缓存的 UserDefaults 状态。
+    private func deleteHost(_ host: Host) {
+        let hostID = host.id
+        let id = hostID.uuidString
+        tailRemoteStore.set(nil, for: hostID)
+        for conversation in hub.conversations where conversation.target.hostID == hostID {
+            hub.close(conversation)
+        }
+        hub.connection(for: host).disconnect()
+        hub.recordActiveRuns([], forHostID: hostID)
+        let defaults = UserDefaults.standard
+        var keys = [
+            "agent.projects.\(id)",
+            "agent.agyModels.\(id)",
+            "agent.agyDefaultModel.\(id)",
+            "agent.agyDefaultEffort.\(id)",
+            "agent.agyCommands.\(id)",
+            "agent.freehandCommands.\(id)",
+            "agent.claudeCommands.\(id)",
+            "agent.claudeSkills.\(id)",
+            "agent.noPromptSuggestions.\(id)",
+        ]
+        keys += AgentKind.allCases.map { "agent.recentModels.\($0.rawValue).\(id)" }
+        for key in keys { defaults.removeObject(forKey: key) }
+        if lastHostID == id { lastHostID = "" }
+        Host.delete(host, in: modelContext)
+    }
+
     private func latestActivity(for host: Host) -> Date {
         let openDate = hub.conversations
             .filter { $0.target.hostID == host.id }
@@ -277,9 +306,7 @@ struct ComputersHubView: View {
         case .antigravityRemote:
             AntigravityRemoteView()
         case .orchestration:
-            OrchestrationHubView(hosts: orderedHosts, onAttachRun: { run, host in
-                attachRun(run, on: host)
-            })
+            OrchestrationHubView(hosts: orderedHosts)
         }
     }
 
@@ -530,7 +557,7 @@ struct ComputersHubView: View {
                 // 4. 危险操作沉底
                 Divider()
                 Button(role: .destructive) {
-                    Host.delete(host, in: modelContext)
+                    deleteHost(host)
                 } label: {
                     Label("删除", systemImage: "trash")
                 }

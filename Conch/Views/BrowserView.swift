@@ -9,6 +9,7 @@ struct BrowserView: View {
     let page: BrowserPage
     @State private var address = ""
     @State private var picking = false
+    @State private var confirmClearWebsiteData = false
     @AppStorage(SearchEngine.key) private var searchEngine = SearchEngine.google
     @AppStorage(PageTranslator.autoKey) private var autoTranslate = true
     @FocusState private var addressFocused: Bool
@@ -47,6 +48,7 @@ struct BrowserView: View {
                     DialogCard(dialog: dialog, host: page.url?.host() ?? "") { accept, text in
                         page.answerDialog(accept: accept, text: text)
                     }
+                    .id(dialog.id)
                     .padding(20)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(.black.opacity(0.18))
@@ -77,6 +79,14 @@ struct BrowserView: View {
         }
         .translationTask(page.translator.configuration) { session in
             await page.translator.run(session)
+        }
+        .confirmationDialog("清除所有浏览数据？", isPresented: $confirmClearWebsiteData, titleVisibility: .visible) {
+            Button("清除浏览数据", role: .destructive) {
+                Task { await page.clearWebsiteData(); page.reload() }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将清除所有网站的 Cookie 与登录状态，需要重新登录各个网站。")
         }
         .hotReloadable()
     }
@@ -189,7 +199,7 @@ struct BrowserView: View {
                 Toggle(isOn: $autoTranslate) { Label("自动翻译外文网页", systemImage: "translate") }
                 Divider()
                 Button(role: .destructive) {
-                    Task { await page.clearWebsiteData(); page.reload() }
+                    confirmClearWebsiteData = true
                 } label: {
                     Label("清除浏览数据（Cookie、登录状态）", systemImage: "trash")
                 }

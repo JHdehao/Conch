@@ -29,6 +29,7 @@ struct ChatScrollView<Tail: Equatable, Identity: Equatable, Content: View>: View
     @State private var showingTop = false
     @State private var userScrolling = false
     @State private var hideTop: Task<Void, Never>?
+    @State private var scrollTask: Task<Void, Never>?
     /// A veil in the canvas color over the list during a long jump. The list itself
     /// stays visible underneath: a transparent lazy stack skips building the rows at
     /// the new spot and stays blank until the next scroll.
@@ -82,7 +83,10 @@ struct ChatScrollView<Tail: Equatable, Identity: Equatable, Content: View>: View
                                contentHeight: contentH)
             } action: { old, new in
                 metrics = new
-                if !userScrolling {
+                if userScrolling {
+                    // 用户拖拽/惯性滚动期间立刻按当前位置更新跟随状态，不等 .idle。
+                    following = !new.isScrollable || new.fromBottom < 60
+                } else {
                     // Content shrank (activity row collapsed, working indicator disappeared) leaving
                     // visibleRect past the real end of content: snap back using edge anchors.
                     if new.fromBottom < -1, new.fromTop > 1 {
@@ -99,12 +103,15 @@ struct ChatScrollView<Tail: Equatable, Identity: Equatable, Content: View>: View
             }
             .onScrollPhaseChange { old, phase in
                 userScrolling = phase == .interacting || phase == .decelerating
-                if phase == .idle, old == .interacting || old == .decelerating {
+                if phase == .interacting {
+                    following = false
+                } else if phase == .idle, old == .interacting || old == .decelerating {
                     following = !metrics.isScrollable || metrics.fromBottom < 60
                 }
             }
             .onChange(of: busy) {
                 guard busy else { return }
+                cancelScrollTask()
                 following = true
                 unseen = false
                 if metrics.isScrollable || metrics.fromBottom > 1 {
@@ -117,6 +124,7 @@ struct ChatScrollView<Tail: Equatable, Identity: Equatable, Content: View>: View
                         if metrics.fromTop > 1 { position.scrollTo(edge: .top) }
                         return
                     }
+                    cancelScrollTask()
                     // Single non-conflicting scroll source: edge anchor via ScrollPosition avoids
                     // overlapping ScrollViewProxy animations colliding with size-change anchoring.
                     position.scrollTo(edge: .bottom)
@@ -126,11 +134,13 @@ struct ChatScrollView<Tail: Equatable, Identity: Equatable, Content: View>: View
             }
             .onChange(of: focus) { _, jump in
                 guard let jump else { return }
+                cancelScrollTask()
                 following = false
                 unseen = false
                 withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(jump.id, anchor: .center) }
             }
             .onChange(of: identity) {
+                cancelScrollTask()
                 following = true
                 unseen = false
                 Task { await land(.bottom, proxy) }
@@ -170,7 +180,16 @@ struct ChatScrollView<Tail: Equatable, Identity: Equatable, Content: View>: View
         }
     }
 
+    private func cancelScrollTask() {
+        scrollTask?.cancel()
+        scrollTask = nil
+        if veiled {
+            withAnimation(.easeOut(duration: 0.22)) { veiled = false }
+        }
+    }
+
     private func jump(to edge: Edge, _ proxy: ScrollViewProxy) {
+        cancelScrollTask()
         let distance = edge == .top ? metrics.fromTop : metrics.fromBottom
         following = edge == .bottom
         if edge == .bottom { unseen = false }
@@ -183,32 +202,41 @@ struct ChatScrollView<Tail: Equatable, Identity: Equatable, Content: View>: View
             }
             return
         }
-        Task {
+        scrollTask = Task {
             withAnimation(.easeIn(duration: 0.1)) { veiled = true }
-            try? await Task.sleep(for: .milliseconds(100))
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            guard !Task.isCancelled else { return }
             await land(edge, proxy)
+            guard !Task.isCancelled else { return }
             withAnimation(.easeOut(duration: 0.22)) { veiled = false }
+            scrollTask = nil
         }
     }
 
     /// Puts the list exactly at one end. Rows near the landing spot get their real
     /// heights only once laid out, so check and go again until it holds.
     private func land(_ edge: Edge, _ proxy: ScrollViewProxy) async {
+        guard !Task.isCancelled else { return }
         // A list that just appeared hasn't reported its geometry yet; wait for real viewport.
         for _ in 0..<15 where metrics.viewport <= 1 {
+            guard !Task.isCancelled else { return }
             try? await Task.sleep(for: .milliseconds(30))
         }
+        guard !Task.isCancelled else { return }
         guard metrics.isScrollable else {
             if metrics.fromTop > 1 { position.scrollTo(edge: .top) }
             return
         }
         for _ in 0..<5 {
+            guard !Task.isCancelled else { return }
             proxy.scrollTo(edge == .top ? Self.topID : Self.bottomID, anchor: edge == .top ? .top : .bottom)
             try? await Task.sleep(for: .milliseconds(40))
+            guard !Task.isCancelled else { return }
             if !metrics.isScrollable { return }
             let off = edge == .top ? metrics.fromTop : metrics.fromBottom
             if abs(off) < 2 { break }
         }
+        guard !Task.isCancelled else { return }
         if metrics.isScrollable {
             let off = edge == .top ? metrics.fromTop : metrics.fromBottom
             if abs(off) >= 2 {

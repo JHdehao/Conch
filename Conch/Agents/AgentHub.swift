@@ -21,6 +21,9 @@ final class AgentHub {
     /// A conversation to show as soon as the AI 编程 screen opens.
     @ObservationIgnored var focusOnOpen: AgentHubSelection?
     @ObservationIgnored private var connections: [UUID: AgentConnection] = [:]
+    /// Connections replaced after their host's settings changed but still held by
+    /// open conversations; kept until those conversations close, then disconnected.
+    @ObservationIgnored private var retiredConnections: [AgentConnection] = []
 
     func connection(for host: Host) -> AgentConnection {
         connection(for: ConnectionTarget(host: host))
@@ -28,12 +31,41 @@ final class AgentHub {
 
     /// Shared with the server-status page, which only has the terminal's target.
     func connection(for target: ConnectionTarget) -> AgentConnection {
-        // Settings changed since the connection was made: start over.
-        if let existing = connections[target.hostID], existing.target == target { return existing }
-        connections[target.hostID]?.disconnect()
+        if let existing = connections[target.hostID] {
+            // Settings changed since the connection was made.
+            if existing.target == target { return existing }
+            // Open conversations hold the old connection directly and may still be
+            // using it; never disconnect it under them. Reuse a retired matching one
+            // if a previous target flip left one behind, else make a fresh connection.
+            if let reused = retiredConnections.first(where: { $0.target == target }) {
+                retiredConnections.removeAll { $0 === reused }
+                retire(existing)
+                connections[target.hostID] = reused
+                return reused
+            }
+            retire(existing)
+        }
         let connection = AgentConnection(target: target)
         connections[target.hostID] = connection
         return connection
+    }
+
+    private func retire(_ connection: AgentConnection) {
+        if conversations.contains(where: { $0.connection === connection }) {
+            if !retiredConnections.contains(where: { $0 === connection }) { retiredConnections.append(connection) }
+        } else {
+            connection.disconnect()
+        }
+    }
+
+    private func pruneRetiredConnections() {
+        let stale = retiredConnections.filter { connection in
+            !connections.values.contains { $0 === connection }
+                && !conversations.contains { $0.connection === connection }
+        }
+        guard !stale.isEmpty else { return }
+        retiredConnections.removeAll { connection in stale.contains { $0 === connection } }
+        stale.forEach { $0.disconnect() }
     }
 
     @discardableResult
@@ -219,7 +251,7 @@ final class AgentHub {
 
     /// Probes every agent connection (after returning to the foreground).
     func checkConnections() {
-        connections.values.forEach { $0.probe() }
+        (Array(connections.values) + retiredConnections).forEach { $0.probe() }
     }
 
     /// Any open agent chat that is actively working or still holds a live SSH connection.
@@ -228,12 +260,23 @@ final class AgentHub {
     }
 
     func close(_ conversation: AgentConversation) {
-        if conversation.isRunning { conversation.stop() }
+        let wasRunning = conversation.isRunning
+        if wasRunning { conversation.stop() }
         #if os(iOS)
         AgentLiveActivities.shared.remove(conversation)
         #endif
         conversations.removeAll { $0.id == conversation.id }
         if selectedID == conversation.id { selectedID = conversations.first?.id }
+        if wasRunning {
+            // stop() sends its stop script over the connection (10 s timeout), so give
+            // it time to finish before tearing down a retired connection it still uses.
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(12))
+                self?.pruneRetiredConnections()
+            }
+        } else {
+            pruneRetiredConnections()
+        }
         #if os(iOS)
         BackgroundKeeper.shared.evaluate()
         #endif

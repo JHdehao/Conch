@@ -1,5 +1,5 @@
 import Foundation
-#if os(iOS) && canImport(ConchWDA)
+#if os(iOS)
 import ConchWDA
 #endif
 
@@ -138,11 +138,15 @@ enum WDALauncher {
     }
 
     private static func watchIdle() {
-        #if os(iOS) && canImport(ConchWDA)
+        #if os(iOS)
         idleWatch?.cancel()
         idleWatch = Task { @MainActor in
             while !Task.isCancelled, isRunning {
-                try? await Task.sleep(for: .seconds(30))
+                do {
+                    try await Task.sleep(for: .seconds(30))
+                } catch {
+                    break
+                }
                 if Date.now.timeIntervalSince(PhoneToolbox.lastUse) > idleLimit {
                     conch_wda_stop()
                     WDABridge.stop()
@@ -159,7 +163,7 @@ enum WDALauncher {
     }
 
     private static func phase() -> (code: Int32, message: String) {
-        #if os(iOS) && canImport(ConchWDA)
+        #if os(iOS)
         var buffer = [CChar](repeating: 0, count: 1024)
         let code = conch_wda_status(&buffer, buffer.count)
         return (code, String(cString: buffer))
@@ -169,7 +173,7 @@ enum WDALauncher {
     }
 
     static func start(_ input: JSONValue) async throws -> String {
-        #if os(iOS) && canImport(ConchWDA)
+        #if os(iOS)
         let defaults = UserDefaults.standard
         if let path = input["pairing_file"]?.string {
             let source = try SharedFolder.resolve(path)
@@ -185,7 +189,7 @@ enum WDALauncher {
         let ddi = ddiFiles.allSatisfy { FileManager.default.fileExists(atPath: ddiFolder.appending(path: $0).path) } ? ddiFolder.path : ""
         if let name = input["pairing_name"]?.string { defaults.set(name, forKey: "wda.pairingName") }
         if let bundle = input["bundle_id"]?.string { defaults.set(bundle, forKey: "wda.bundleID") }
-        let name = defaults.string(forKey: "wda.pairingName") ?? "conch-host"
+        let name = defaults.string(forKey: "wda.pairingName") ?? "conch-omarchy"
         let bundle = defaults.string(forKey: "wda.bundleID") ?? ""
         if await ready() { return "WebDriverAgent 已经在运行。" }
         let addresses = input["address"]?.string.map { [$0] } ?? candidateAddresses()
@@ -210,7 +214,7 @@ enum WDALauncher {
         }
         return "90 秒内还没就绪（\(phase().message)），稍后用 phone_status 再看。"
         #else
-        throw PhoneToolbox.ToolError("此构建未内置 ConchWDA 模块")
+        throw PhoneToolbox.ToolError("只能在 iPhone 上用")
         #endif
     }
 
@@ -219,8 +223,15 @@ enum WDALauncher {
     private static func importDDI(_ source: String) async throws {
         var fetched: [(String, URL)] = []
         for name in ddiFiles {
-            if source.hasPrefix("https://") || source.hasPrefix("http://") {
-                guard let url = URL(string: source.hasSuffix("/") ? source + name : source + "/" + name) else { throw PhoneToolbox.ToolError("ddi 地址无效") }
+            let lowered = source.lowercased()
+            if lowered.hasPrefix("http://") {
+                throw PhoneToolbox.ToolError("ddi 地址必须是 https 网址，不接受明文 http：\(source)")
+            }
+            if lowered.hasPrefix("https://") {
+                let raw = source.hasSuffix("/") ? source + name : source + "/" + name
+                guard let url = URL(string: raw), url.scheme?.lowercased() == "https", url.host() != nil else {
+                    throw PhoneToolbox.ToolError("ddi 地址无效：\(source)")
+                }
                 let (file, response) = try await URLSession.shared.download(from: url)
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
                 guard status == 200 else { throw PhoneToolbox.ToolError("下载 \(name) 失败（HTTP \(status)）") }

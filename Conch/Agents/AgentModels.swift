@@ -314,9 +314,6 @@ struct AgentTurnMetrics: Equatable, Sendable {
     var cacheReadTokens: Int = 0
     var totalInputTokens: Int = 0
     var outputTokens: Int = 0
-    /// Most recent turn's prompt cache numbers (used for live cache hit rate, avoiding cold-start dilution).
-    var latestCacheReadTokens: Int = 0
-    var latestInputTokens: Int = 0
     /// Pure model generation duration (excluding tool execution waits) for the latest run.
     var generationSeconds: Double? = nil
 

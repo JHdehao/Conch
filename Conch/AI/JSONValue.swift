@@ -33,6 +33,10 @@ enum JSONValue: Codable, Sendable, Equatable {
         case .null: try container.encodeNil()
         case .bool(let value): try container.encode(value)
         case .number(let value):
+            guard value.isFinite else {
+                try container.encodeNil()
+                return
+            }
             if value.rounded() == value, abs(value) < 1e15 {
                 try container.encode(Int64(value))
             } else {
@@ -56,9 +60,11 @@ enum JSONValue: Codable, Sendable, Equatable {
 
     var int: Int? {
         switch self {
-        case .number(let value): Int(value)
-        case .string(let value): Int(value)
-        default: nil
+        case .number(let value):
+            guard value.isFinite, value >= Double(Int.min), value < Double(Int.max) else { return nil }
+            return Int(value)
+        case .string(let value): return Int(value)
+        default: return nil
         }
     }
 
@@ -94,7 +100,21 @@ enum JSONValue: Codable, Sendable, Equatable {
     func encoded() -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        return (try? encoder.encode(self)) ?? Data("null".utf8)
+        do {
+            return try encoder.encode(self)
+        } catch {
+            return (try? encoder.encode(sanitized())) ?? Data("null".utf8)
+        }
+    }
+
+    /// Non-finite numbers have no JSON representation; drop only those, not the whole tree.
+    private func sanitized() -> JSONValue {
+        switch self {
+        case .number(let value) where !value.isFinite: return .null
+        case .array(let items): return .array(items.map { $0.sanitized() })
+        case .object(let object): return .object(object.mapValues { $0.sanitized() })
+        default: return self
+        }
     }
 
     var jsonString: String {

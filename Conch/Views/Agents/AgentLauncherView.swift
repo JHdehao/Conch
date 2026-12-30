@@ -292,8 +292,13 @@ struct AgentLauncherView: View {
         guard let connection, let host else { return }
         loadingRuns = true
         defer { loadingRuns = false }
-        let runs = (try? await connection.activeRuns()) ?? []
-        hub.recordActiveRuns(runs, forHostID: host.id)
+        do {
+            let runs = try await connection.activeRuns()
+            guard !Task.isCancelled, self.host?.id == host.id else { return }
+            hub.recordActiveRuns(runs, forHostID: host.id)
+        } catch {
+            // 保留上次已知的运行列表，避免一次失败把缓存清空。
+        }
     }
 
     private func matches(_ cwd: String, _ project: String) -> Bool {
@@ -323,18 +328,22 @@ struct AgentLauncherView: View {
     // MARK: Loading
 
     private func probe() async {
-        guard let connection else { return }
+        guard let connection, let targetHostID = hostID else { return }
         probing = true
         probeError = nil
-        defer { probing = false }
+        defer {
+            if !Task.isCancelled, hostID == targetHostID { probing = false }
+        }
         do {
             let result = try await connection.refreshAvailability()
+            guard !Task.isCancelled, hostID == targetHostID else { return }
             // Default to whichever agent is actually there.
             if !result.installed.contains(kind), let other = AgentKind.allCases.first(where: result.installed.contains) {
                 kind = other
             }
         } catch is CancellationError {
         } catch {
+            guard !Task.isCancelled, hostID == targetHostID else { return }
             probeError = TerminalSession.describe(error)
         }
     }
@@ -497,6 +506,7 @@ struct FolderBrowser: View {
     @State private var loading = false
     @State private var error: String?
     @State private var showHidden = false
+    @State private var openTask: Task<Void, Never>?
 
     var body: some View {
         NavigationStack {
@@ -549,15 +559,21 @@ struct FolderBrowser: View {
     }
 
     private func open(_ directory: String) {
+        openTask?.cancel()
         loading = true
         error = nil
-        Task {
-            defer { loading = false }
+        openTask = Task {
+            defer {
+                if !Task.isCancelled { loading = false }
+            }
             do {
                 let result = try await connection.directories(in: directory)
+                guard !Task.isCancelled else { return }
                 path = result.path
                 children = result.children.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            } catch is CancellationError {
             } catch {
+                guard !Task.isCancelled else { return }
                 self.error = TerminalSession.describe(error)
             }
         }

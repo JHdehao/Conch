@@ -14,6 +14,8 @@ struct LinuxSettingsView: View {
     @State private var downloadURL = ""
     @State private var confirmingReset = false
     @State private var errorMessage: String?
+    /// import / URL 下载 / 重新下载 / 重置互斥，防止并发操作互相覆盖磁盘。
+    @State private var isBusy = false
 
     var body: some View {
         #if os(iOS)
@@ -39,6 +41,12 @@ struct LinuxSettingsView: View {
             switch result {
             case .success(let url):
                 Task {
+                    guard !isBusy else {
+                        errorMessage = "另一个存储操作正在进行，请稍候再试。"
+                        return
+                    }
+                    isBusy = true
+                    defer { isBusy = false }
                     do {
                         errorMessage = nil
                         try await vm.importRootfs(from: url)
@@ -56,10 +64,21 @@ struct LinuxSettingsView: View {
                 .keyboardType(.URL)
                 .textInputAutocapitalization(.never)
             Button("下载") {
-                guard let url = URL(string: downloadURL.trimmingCharacters(in: .whitespacesAndNewlines)),
-                      !downloadURL.isEmpty else { return }
-                UserDefaults.standard.set(downloadURL, forKey: "conch.linux.rootfsURL")
+                let trimmed = downloadURL.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard let url = URL(string: trimmed),
+                      url.scheme?.lowercased() == "https",
+                      let host = url.host, !host.isEmpty else {
+                    errorMessage = "下载地址必须是包含合法主机名的 https:// 网址，不支持明文 http://。"
+                    return
+                }
+                UserDefaults.standard.set(trimmed, forKey: "conch.linux.rootfsURL")
                 Task {
+                    guard !isBusy else {
+                        errorMessage = "另一个存储操作正在进行，请稍候再试。"
+                        return
+                    }
+                    isBusy = true
+                    defer { isBusy = false }
                     do {
                         errorMessage = nil
                         try await vm.downloadRootfs(from: url)
@@ -76,6 +95,12 @@ struct LinuxSettingsView: View {
         .confirmationDialog("重新下载基础镜像？", isPresented: $confirmingRedownload, titleVisibility: .visible) {
             Button("删除并重新下载", role: .destructive) {
                 Task {
+                    guard !isBusy else {
+                        errorMessage = "另一个存储操作正在进行，请稍候再试。"
+                        return
+                    }
+                    isBusy = true
+                    defer { isBusy = false }
                     do {
                         errorMessage = nil
                         try await vm.redownloadRootfs()
@@ -92,6 +117,12 @@ struct LinuxSettingsView: View {
         .confirmationDialog("重置 Linux 系统修改？", isPresented: $confirmingReset, titleVisibility: .visible) {
             Button("清除系统修改", role: .destructive) {
                 Task {
+                    guard !isBusy else {
+                        errorMessage = "另一个存储操作正在进行，请稍候再试。"
+                        return
+                    }
+                    isBusy = true
+                    defer { isBusy = false }
                     errorMessage = nil
                     await vm.reset()
                     refreshStats()
@@ -232,7 +263,7 @@ struct LinuxSettingsView: View {
             } label: {
                 Label("导入系统镜像 (.erofs / .ext4)…", systemImage: "square.and.arrow.down")
             }
-            .disabled(vm.phase == .installing)
+            .disabled(isBusy || vm.phase == .installing)
 
             Button {
                 downloadURL = UserDefaults.standard.string(forKey: "conch.linux.rootfsURL") ?? ""
@@ -240,21 +271,21 @@ struct LinuxSettingsView: View {
             } label: {
                 Label("从网址下载系统镜像…", systemImage: "arrow.down.circle")
             }
-            .disabled(vm.phase == .installing)
+            .disabled(isBusy || vm.phase == .installing)
 
             Button {
                 confirmingRedownload = true
             } label: {
                 Label("重新下载基础镜像…", systemImage: "arrow.triangle.2.circlepath")
             }
-            .disabled(vm.phase == .installing)
+            .disabled(isBusy || vm.phase == .installing)
 
             Button(role: .destructive) {
                 confirmingReset = true
             } label: {
                 Label("重置系统修改…", systemImage: "arrow.counterclockwise")
             }
-            .disabled(vm.phase == .installing)
+            .disabled(isBusy || vm.phase == .installing)
         } header: {
             Text("系统与存储")
         } footer: {

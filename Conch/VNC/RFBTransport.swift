@@ -117,6 +117,10 @@ final class RFBSocketTransport: RFBTransport, @unchecked Sendable {
 
     func start(input: RFBInput) {
         queue.async { [self] in
+            guard !closed else {
+                input.finish(nil)
+                return
+            }
             self.input = input
             let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
             var chunk = [UInt8](repeating: 0, count: 1 << 16)
@@ -147,7 +151,19 @@ final class RFBSocketTransport: RFBTransport, @unchecked Sendable {
                         sent += count
                     } else if count < 0, errno == EAGAIN || errno == EINTR {
                         var poller = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
-                        _ = poll(&poller, 1, 5000)
+                        let ready = poll(&poller, 1, 5000)
+                        if ready > 0 {
+                            if Int32(poller.revents) & (POLLERR | POLLHUP | POLLNVAL) != 0 {
+                                shutDown(POSIXError(.EPIPE))
+                                return
+                            }
+                        } else if ready == 0 {
+                            shutDown(POSIXError(.ETIMEDOUT))
+                            return
+                        } else if errno != EINTR {
+                            shutDown(POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO))
+                            return
+                        }
                     } else {
                         shutDown(POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO))
                         return

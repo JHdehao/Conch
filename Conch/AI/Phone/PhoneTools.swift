@@ -3,8 +3,6 @@ import ImageIO
 import UniformTypeIdentifiers
 #if os(iOS)
 import UIKit
-#endif
-#if os(iOS) && canImport(ConchWDA)
 import ConchWDA
 #endif
 
@@ -100,7 +98,7 @@ final class PhoneToolbox {
             UserDefaults.standard.set(true, forKey: Self.seenKey)
             return
         }
-        #if os(iOS) && canImport(ConchWDA)
+        #if os(iOS)
         try await WDALauncher.startOnDemand()
         UserDefaults.standard.set(true, forKey: Self.seenKey)
         #else
@@ -115,7 +113,7 @@ final class PhoneToolbox {
         do {
             status = try await wda.get("/status") as? [String: Any]
         } catch {
-            #if os(iOS) && canImport(ConchWDA)
+            #if os(iOS)
             let last = WDALauncher.lastMessage.map { "\n上次启动的结果：\($0)" } ?? ""
             guard WDALauncher.hasPairing else {
                 return "WebDriverAgent 没在运行，这台手机也还没设置手机操控（没有远程配对文件），所以不会自动启动。要用的话按 phone_start_wda 的说明设置一次。" + last
@@ -356,8 +354,12 @@ final class PhoneToolbox {
     /// Where an action lands: a ref, a target (scrolled into view when asked), or screenshot coordinates.
     private func location(_ input: JSONValue) async throws -> (point: CGPoint, name: String) {
         if let ref = input["ref"]?.string {
-            guard let element = element(ref) else { throw ToolError("没有控件 \(ref)：先用 phone_observe 重新读取屏幕，或改用 target 按文字找") }
-            return (element.center, element.text)
+            guard let source = screen, let element = element(ref) else { throw ToolError("没有控件 \(ref)：先用 phone_observe 重新读取屏幕，或改用 target 按文字找") }
+            guard element.shows else {
+                throw ToolError("控件 \(ref) 没有显示在界面上（可能是重复或隐藏的控件），没有操作。先用 phone_observe 重新看屏幕。")
+            }
+            let checked = try reachable(element, in: source)
+            return (checked.center, checked.text)
         }
         if let target = PhoneTarget(input["target"]) {
             let direction = input["scroll"]?.string
@@ -456,7 +458,25 @@ final class PhoneToolbox {
     private func type(_ input: JSONValue) async throws -> String {
         guard let text = input["text"]?.string, !text.isEmpty else { throw ToolError("text 不能为空") }
         if input["ref"] != nil || input["target"] != nil {
-            let (point, _) = try await location(input)
+            let (point, name) = try await location(input)
+            var target: PhoneElement?
+            if let ref = input["ref"]?.string {
+                target = element(ref)
+            } else if let wanted = PhoneTarget(input["target"]), let source = screen {
+                target = try? resolve(wanted, in: source)
+            }
+            let inputTypes: Set<String> = ["TextField", "TextView", "SearchField", "SecureTextField"]
+            if target.map({ !inputTypes.contains($0.type) }) ?? true {
+                let label = target?.text ?? name
+                let risky = input["risky"]?.bool ?? false || BrowserToolbox.isRisky(label)
+                let approved = await confirm(ConfirmationRequest(
+                    title: label.isEmpty ? String(localized: "在手机上点击这个位置？") : String(localized: "在手机上点击“\(label)”？"),
+                    detail: input["reason"]?.string ?? "",
+                    code: label.isEmpty ? "(\(Int(point.x)), \(Int(point.y)))" : nil,
+                    isDestructive: risky
+                ))
+                guard approved else { throw Declined("用户拒绝了这次点击，没有操作。") }
+            }
             try await wda.session("POST", "/wda/tap", ["x": point.x, "y": point.y])
             try await Task.sleep(for: .milliseconds(500))
         }
@@ -575,6 +595,11 @@ final class PhoneToolbox {
 
     private func alert(_ input: JSONValue) async throws -> String {
         let button = input["button"]?.string
+        if input["action"] != nil {
+            guard let provided = input["action"]?.string, ["read", "accept", "dismiss"].contains(provided) else {
+                throw ToolError("action 只能是 read、accept、dismiss")
+            }
+        }
         let action = input["action"]?.string ?? (button == nil ? "read" : "accept")
         guard let text = try? await wda.session("GET", "/alert/text") as? String else {
             return "现在没有系统弹窗。App 自己画的弹窗用 phone_observe 读、phone_tap 点。"

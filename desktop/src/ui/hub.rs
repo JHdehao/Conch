@@ -1,7 +1,6 @@
 //! Orca 风格多会话并行舰队总览（Fleet Hub）：
 //! - 并行 Fan-out 编排启动条（多选代理 + 自动 Worktree 分支隔离）
 //! - 活跃并行会话舰队网格（2 列实时进度 + 一键右分屏 ◫）
-//! - 跨设备 `~/.conch/runs/` 接力列表
 //! - 在线主机置顶 + 离线主机默认折叠
 
 use rune::{Cursor, El, PopupItem, PopupMenu, ScrollSpec, Tx, col, el, row, text};
@@ -221,7 +220,7 @@ pub fn hub_view(state: &State, c: &Palette) -> El {
                     .child(el().w(1.0).h(14.0).mx(2.0).fill(c.hairline))
                     .child(host_picker)
                     .child(
-                        line_input("launch-cwd", &state.launch_cwd, "工作目录（如 ~/projects/my-app）", true, c, |s| {
+                        line_input("launch-cwd", &state.launch_cwd, "工作目录（如 ~/data/projects/conch-rune）", true, c, |s| {
                             &mut s.launch_cwd
                         })
                         .w(280.0),
@@ -523,76 +522,6 @@ pub fn hub_view(state: &State, c: &Palette) -> El {
             .child(grid)
     };
 
-    // 3. 跨设备 `~/.conch/runs/` 活跃接力区
-    let mut active_runs_all = Vec::new();
-    for h in &state.hosts {
-        if let Some(fh) = filter_host {
-            if h.id != fh {
-                continue;
-            }
-        }
-        for r in &h.active_runs {
-            active_runs_all.push((h.display_name.clone(), r.clone()));
-        }
-    }
-
-    let runs_block = if active_runs_all.is_empty() {
-        el()
-    } else {
-        let mut runs_section = col().w_full().px(14.0).gap(2.0);
-        for (hname, run) in &active_runs_all {
-            // 已经附着在本地会话里的 run 不再重复列出，避免同一会话在总览里出现多个「接力」入口
-            if state
-                .conversations
-                .iter()
-                .any(|c| c.host_id == run.host_id && c.run_dir.as_deref() == Some(run.run_dir.as_str()))
-            {
-                continue;
-            }
-            let run_clone = run.clone();
-            let hname_clone = hname.clone();
-            let is_wait = run.waiting_approval;
-            runs_section = runs_section.child(
-                row()
-                    .key(format!("run-{}-{}", run.host_id, run.run_id))
-                    .w_full()
-                    .h(48.0)
-                    .px(12.0)
-                    .gap(12.0)
-                    .center_y()
-                    .radius(radius::ROW)
-                    .hover(c.hover)
-                    .cursor(Cursor::Pointer)
-                    .on_press(move |st: &mut State| {
-                        st.attach_to_active_run(&hname_clone, &run_clone);
-                    })
-                    .child(glow_dot(7.0, if is_wait { c.warn } else { c.ok }, true, c))
-                    .child(
-                        col()
-                            .grow(1.0)
-                            .shrink()
-                            .min_w(0.0)
-                            .gap(2.0)
-                            .child(
-                                row()
-                                    .gap(7.0)
-                                    .center_y()
-                                    .child(text(run.display_title()).font(ty::body_medium()).color(c.ink).truncate())
-                                    .child(badge(hname, c.ink_muted, c.well))
-                                    .child(badge(run.kind.short_badge(), c.accent, c.accent_wash))
-                                    .child(if is_wait { badge("等你回答", c.warn, c.warn_wash) } else { el() }),
-                            )
-                            .child(text(run.cwd.as_str()).font(ty::mono_small()).color(c.ink_faint).truncate()),
-                    )
-                    .child(badge("接入接力 →", c.accent, c.accent_wash)),
-            );
-        }
-        col()
-            .w_full()
-            .child(section_head("REMOTE ACTIVE RUNS · 手机/远端可接力", format!("{} 个", active_runs_all.len()), c))
-            .child(runs_section)
-    };
-
     // 4. 在线主机紧凑单行列表（仅展示真实可用的代理，消除灰色无效按钮噪音）
     let (online_hosts, offline_hosts) = state.sorted_hosts();
     let render_host_row = |h: &crate::model::HostInfo| -> El {
@@ -759,7 +688,6 @@ pub fn hub_view(state: &State, c: &Palette) -> El {
         .child(launcher)
         .child(quick_strip)
         .child(fleet_section)
-        .child(runs_block)
         .child(section_head(
             "在线主机与代理",
             format!("{} 台在线 / {} 台配置", online_hosts.len(), state.hosts.len()),

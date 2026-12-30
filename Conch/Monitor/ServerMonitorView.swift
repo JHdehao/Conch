@@ -426,7 +426,10 @@ struct ServerMonitorView: View {
     }
 
     static func rate(_ bytesPerSecond: Double) -> String {
-        ByteCountFormatter.string(fromByteCount: Int64(bytesPerSecond), countStyle: .file) + "/s"
+        let safe = bytesPerSecond.isFinite && bytesPerSecond > 0
+            ? min(bytesPerSecond, Double(Int64.max))
+            : 0
+        return ByteCountFormatter.string(fromByteCount: Int64(safe), countStyle: .file) + "/s"
     }
 
     static func duration(_ seconds: TimeInterval) -> String {

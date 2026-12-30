@@ -6,6 +6,7 @@ struct AgentComposer: View {
     @Binding var attachments: [Attachment]
     var focused: FocusState<Bool>.Binding
     @State private var attachError: String?
+    @State private var commandNotice: String?
     /// The project's files and folders for @ completion, loaded on the first @.
     @State private var fileEntries: [String]?
     @State private var loadingFiles = false
@@ -75,8 +76,12 @@ struct AgentComposer: View {
                 CommandSuggestions(commands: suggestions) { command in
                     if command.takesArguments {
                         draft = "/\(command.name) "
+                    } else if conversation.isRunning {
+                        // 忙碌时命令要等本轮结束，保留草稿并提示，别清空后静默丢弃。
+                        commandNotice = String(localized: "正在运行，这条命令要等本轮结束后才能发送。")
                     } else {
                         draft = ""
+                        commandNotice = nil
                         conversation.send("/\(command.name)")
                     }
                 }
@@ -119,6 +124,12 @@ struct AgentComposer: View {
                     .font(.caption)
                     .foregroundStyle(.orange)
                     .onTapGesture { self.attachError = nil }
+            }
+            if let commandNotice {
+                Label(commandNotice, systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .onTapGesture { self.commandNotice = nil }
             }
             TextField("", text: $draft, prompt: conversation.suggestion.map { Text(verbatim: $0) } ?? Text(placeholder), axis: .vertical)
                 .textFieldStyle(.plain)
@@ -217,6 +228,9 @@ struct AgentComposer: View {
                 loadingFiles = false
             }
         }
+        .onChange(of: conversation.isRunning) { _, running in
+            if !running { commandNotice = nil }
+        }
         .animation(.snappy(duration: 0.2), value: attachments)
         .animation(.snappy(duration: 0.2), value: conversation.queuedFollowUps)
         .padding(.horizontal, 12)
@@ -233,6 +247,7 @@ struct AgentComposer: View {
         draft = ""
         attachments = []
         attachError = nil
+        commandNotice = nil
         conversation.send(text, attachments: files)
     }
 }

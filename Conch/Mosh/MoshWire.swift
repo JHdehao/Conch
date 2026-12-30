@@ -63,7 +63,7 @@ struct ProtoReader {
 
         while index < bytes.count {
             let key = try readVarint()
-            let field = Int(key >> 3)
+            guard let field = Int(exactly: key >> 3) else { throw ReadError.malformed }
             switch key & 7 {
             case 0:
                 result.append((field, .varint(try readVarint())))
@@ -71,8 +71,8 @@ struct ProtoReader {
                 guard index + 8 <= bytes.count else { throw ReadError.malformed }
                 index += 8
             case 2:
-                let length = Int(try readVarint())
-                guard length >= 0, index + length <= bytes.count else { throw ReadError.malformed }
+                guard let length = Int(exactly: try readVarint()),
+                      length >= 0, length <= bytes.count - index else { throw ReadError.malformed }
                 result.append((field, .bytes(Data(bytes[index..<index + length]))))
                 index += length
             case 5:
@@ -234,6 +234,7 @@ struct MoshFragmentAssembly {
 
     /// Returns the full payload once every fragment of an instruction has arrived.
     mutating func add(_ fragment: MoshFragment) -> Data? {
+        if let currentID, fragment.id < currentID { return nil }
         if fragment.id != currentID {
             currentID = fragment.id
             pieces = [:]
@@ -260,7 +261,7 @@ struct MoshFragmentAssembly {
 /// (RFC 1950). Apple's Compression framework speaks raw DEFLATE, so the header and
 /// Adler-32 trailer are handled here.
 enum MoshZlib {
-    enum ZlibError: Error { case failed }
+    enum ZlibError: Error { case failed, outputTooLarge }
 
     static func compress(_ data: Data) throws -> Data {
         let deflated = try process(data, operation: COMPRESSION_STREAM_ENCODE)
@@ -271,12 +272,23 @@ enum MoshZlib {
     }
 
     static func decompress(_ data: Data) throws -> Data {
-        guard data.count >= 6 else { throw ZlibError.failed }
-        let raw = data.dropFirst(2).dropLast(4)
-        return try process(Data(raw), operation: COMPRESSION_STREAM_DECODE)
+        let bytes = [UInt8](data)
+        guard bytes.count >= 6 else { throw ZlibError.failed }
+        let cmf = bytes[0], flg = bytes[1]
+        guard cmf & 0x0F == 8, cmf >> 4 <= 7,
+              (Int(cmf) * 256 + Int(flg)) % 31 == 0 else { throw ZlibError.failed }
+        let raw = Data(bytes[2..<(bytes.count - 4)])
+        let output = try process(raw, operation: COMPRESSION_STREAM_DECODE)
+        var expected: UInt32 = 0
+        for byte in bytes[(bytes.count - 4)...] {
+            expected = expected << 8 | UInt32(byte)
+        }
+        guard adler32(output) == expected else { throw ZlibError.failed }
+        return output
     }
 
-    private static func process(_ input: Data, operation: compression_stream_operation) throws -> Data {
+    private static func process(_ input: Data, operation: compression_stream_operation,
+                                maxOutput: Int = 16 * 1024 * 1024) throws -> Data {
         let streamPointer = UnsafeMutablePointer<compression_stream>.allocate(capacity: 1)
         defer { streamPointer.deallocate() }
         guard compression_stream_init(streamPointer, operation, COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK else {
@@ -296,7 +308,9 @@ enum MoshZlib {
                 streamPointer.pointee.dst_ptr = buffer
                 streamPointer.pointee.dst_size = bufferSize
                 let status = compression_stream_process(streamPointer, Int32(COMPRESSION_STREAM_FINALIZE.rawValue))
-                output.append(buffer, count: bufferSize - streamPointer.pointee.dst_size)
+                let produced = bufferSize - streamPointer.pointee.dst_size
+                guard output.count + produced <= maxOutput else { throw ZlibError.outputTooLarge }
+                output.append(buffer, count: produced)
                 switch status {
                 case COMPRESSION_STATUS_END: return
                 case COMPRESSION_STATUS_OK: continue

@@ -44,28 +44,70 @@ enum AIKey {
 struct AIProfile: Codable, Identifiable, Equatable, Sendable {
     var id = UUID()
     var name = ""
-    var provider = AIProvider.anthropic
+    var provider = AIProvider.anthropic {
+        didSet { unsupportedProviderRaw = nil }
+    }
     /// Empty: the provider's default.
     var baseURL = ""
     var model = ""
-    var wireAPI = WireAPI.auto
+    var wireAPI = WireAPI.auto {
+        didSet { unsupportedWireAPIRaw = nil }
+    }
     /// Models used with this profile lately, newest first (for /model).
     var recentModels: [String] = []
+    /// 来自新版本的未知 provider / wireAPI 原始值；非空时该配置视为不可用，绝不回退到 Anthropic 发出请求。
+    private var unsupportedProviderRaw: String?
+    private var unsupportedWireAPIRaw: String?
+
+    var isUnsupported: Bool { unsupportedProviderRaw != nil || unsupportedWireAPIRaw != nil }
 
     init(provider: AIProvider = .anthropic) {
         self.provider = provider
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case id, name, provider, baseURL, model, wireAPI, recentModels
+    }
+
     /// Missing fields take their defaults, so profiles saved or shared by another version still load.
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decode(UUID.self, forKey: .id)
+        id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
         name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
-        provider = (try? container.decodeIfPresent(AIProvider.self, forKey: .provider)) ?? .anthropic
+        if let raw = try container.decodeIfPresent(String.self, forKey: .provider) {
+            if let value = AIProvider(rawValue: raw) {
+                provider = value
+            } else {
+                provider = .anthropic
+                unsupportedProviderRaw = raw
+            }
+        } else {
+            provider = .anthropic
+        }
         baseURL = try container.decodeIfPresent(String.self, forKey: .baseURL) ?? ""
         model = try container.decodeIfPresent(String.self, forKey: .model) ?? ""
-        wireAPI = (try? container.decodeIfPresent(WireAPI.self, forKey: .wireAPI)) ?? .auto
+        if let raw = try container.decodeIfPresent(String.self, forKey: .wireAPI) {
+            if let value = WireAPI(rawValue: raw) {
+                wireAPI = value
+            } else {
+                wireAPI = .auto
+                unsupportedWireAPIRaw = raw
+            }
+        } else {
+            wireAPI = .auto
+        }
         recentModels = try container.decodeIfPresent([String].self, forKey: .recentModels) ?? []
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(name, forKey: .name)
+        try container.encode(unsupportedProviderRaw ?? provider.rawValue, forKey: .provider)
+        try container.encode(baseURL, forKey: .baseURL)
+        try container.encode(model, forKey: .model)
+        try container.encode(unsupportedWireAPIRaw ?? wireAPI.rawValue, forKey: .wireAPI)
+        try container.encode(recentModels, forKey: .recentModels)
     }
 
     var keyAccount: String { "ai-profile-key-\(id.uuidString)" }
@@ -137,14 +179,28 @@ enum AIProfiles {
     /// and model, plus the other provider if a key was saved for it.
     static func legacyProfiles(provider: String?, baseURL: String?, model: String?, wireAPI: String?,
                                keys: [String: String]) -> [(AIProfile, key: String)] {
-        let selected = AIProvider(rawValue: provider ?? "") ?? .anthropic
-        return ([selected] + AIProvider.allCases.filter { $0 != selected }).compactMap { provider in
+        // 旧配置里未知的 provider 不能静默当成 Anthropic（否则自定义地址/密钥会发错服务）。
+        let selected: AIProvider?
+        if let provider, !provider.isEmpty {
+            selected = AIProvider(rawValue: provider)
+        } else {
+            selected = .anthropic
+        }
+        let ordered: [AIProvider]
+        if let selected {
+            ordered = [selected] + AIProvider.allCases.filter { $0 != selected }
+        } else {
+            ordered = AIProvider.allCases
+        }
+        return ordered.compactMap { provider in
             guard let key = keys[provider.keyAccount], !key.isEmpty else { return nil }
             var profile = AIProfile(provider: provider)
             if provider == selected {
                 profile.baseURL = baseURL ?? ""
                 profile.model = model ?? ""
-                profile.wireAPI = WireAPI(rawValue: wireAPI ?? "") ?? .auto
+                if let raw = wireAPI, !raw.isEmpty, let parsed = WireAPI(rawValue: raw) {
+                    profile.wireAPI = parsed
+                }
             }
             return (profile, key)
         }
@@ -210,6 +266,7 @@ struct AIConfiguration: Sendable {
     }
 
     init?(profile: AIProfile) {
+        guard !profile.isUnsupported else { return nil }
         guard let apiKey = Keychain.string(for: profile.keyAccount), !apiKey.isEmpty, !profile.effectiveModel.isEmpty else { return nil }
         self.init(provider: profile.provider, baseURL: profile.effectiveBaseURL, model: profile.effectiveModel, apiKey: apiKey, wireAPI: profile.wireAPI)
         name = profile.displayName

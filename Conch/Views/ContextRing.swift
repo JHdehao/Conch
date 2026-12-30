@@ -75,7 +75,7 @@ private struct ContextQuotaPopover: View {
     private var effectiveUsed: Int {
         guard hasStartedSession else { return 0 }
         if let t = sessionTelemetry, t.usedTokens > 0 {
-            return max(used, t.usedTokens)
+            return t.usedTokens
         }
         return used
     }
@@ -243,11 +243,18 @@ private struct ContextQuotaPopover: View {
         .padding(14)
         .frame(width: 312)
         .task(id: "\(conversation?.id.uuidString ?? "")-\(conversation?.sessionID ?? "")") {
-            if let conversation {
-                await store.load(for: conversation, force: conversation.isRunning)
-                if let t = store.snapshot(for: conversation)?.telemetry, t.usedTokens > 0 {
-                    conversation.syncContextUsage(used: t.usedTokens, limit: t.maxTokens)
-                }
+            guard let conversation, !Task.isCancelled else { return }
+            await store.load(for: conversation, force: conversation.isRunning)
+            // 同一会话已有刷新在跑时 load 会早退；等它结束再同步，避免把旧快照当新结果。
+            while store.isLoading(for: conversation) {
+                guard !Task.isCancelled else { return }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            guard !Task.isCancelled,
+                  self.conversation?.id == conversation.id,
+                  self.conversation?.sessionID == conversation.sessionID else { return }
+            if let t = store.snapshot(for: conversation)?.telemetry, t.usedTokens > 0 {
+                conversation.syncContextUsage(used: t.usedTokens, limit: t.maxTokens)
             }
         }
     }

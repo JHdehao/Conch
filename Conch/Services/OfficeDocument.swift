@@ -110,6 +110,10 @@ struct OfficeDocument {
     /// Applies the edits (ids refer to the document as it was read) and returns a note per edit.
     mutating func apply(_ operations: [Operation]) throws -> [String] {
         let original = paragraphs
+        // Work on a copy: every operation is validated before the document changes,
+        // so a failure (e.g. missing replace text) leaves the original intact.
+        let originalXML = xml
+        var draft = xml
         func paragraph(_ id: String) throws -> Paragraph {
             guard let match = original.first(where: { $0.id.caseInsensitiveCompare(id) == .orderedSame }) else {
                 throw EditError(String(localized: "找不到段落 \(id)，先用 read_document 看编号"))
@@ -131,7 +135,7 @@ struct OfficeDocument {
             }
         }
         for (target, operation) in positional.sorted(by: { ($0.paragraph.part, $0.paragraph.range.location) > ($1.paragraph.part, $1.paragraph.range.location) }) {
-            var source = xml[target.part] as NSString
+            var source = draft[target.part] as NSString
             let body = source.substring(with: target.range)
             switch operation {
             case .set(_, let text):
@@ -145,7 +149,9 @@ struct OfficeDocument {
                 if let style = target.style, style.range(of: "heading|title|标题", options: [.regularExpression, .caseInsensitive]) != nil,
                    let index = original.firstIndex(where: { $0.id == target.id }), index + 1 < original.count,
                    original[index + 1].part == target.part {
-                    template = (xml[target.part] as NSString).substring(with: original[index + 1].range)
+                    // Higher-offset edits already changed `draft`; take the template
+                    // from the pre-edit snapshot at its original range.
+                    template = (originalXML[target.part] as NSString).substring(with: original[index + 1].range)
                 }
                 let added = text.components(separatedBy: "\n").map { clone(of: template, text: $0) }.joined()
                 source = source.replacingCharacters(in: NSRange(location: NSMaxRange(target.range), length: 0), with: added) as NSString
@@ -162,14 +168,14 @@ struct OfficeDocument {
             case .replace:
                 break
             }
-            xml[target.part] = source as String
+            draft[target.part] = source as String
         }
         for operation in operations {
             guard case .replace(let find, let replacement) = operation else { continue }
             guard !find.isEmpty else { throw EditError(String(localized: "replace 的 find 不能为空")) }
             var count = 0
-            for index in xml.indices {
-                var source = xml[index] as NSString
+            for index in draft.indices {
+                var source = draft[index] as NSString
                 for range in paragraphRanges(in: source as String).reversed() {
                     let body = source.substring(with: range)
                     let (updated, found) = replacing(find, with: replacement.replacingOccurrences(of: "\n", with: " "), in: body)
@@ -178,11 +184,12 @@ struct OfficeDocument {
                         count += found
                     }
                 }
-                xml[index] = source as String
+                draft[index] = source as String
             }
             guard count > 0 else { throw EditError(String(localized: "文档里找不到“\(find)”（替换只在同一段内查找）")) }
             notes.append(String(localized: "“\(find)”替换了 \(count) 处"))
         }
+        xml = draft
         return notes
     }
 
@@ -316,16 +323,23 @@ struct OfficeDocument {
         let after = text.substring(from: NSMaxRange(range)).trimmingCharacters(in: .whitespacesAndNewlines)
         if before.hasSuffix("</\(p)>") { return true }
         if after.range(of: "^<\(p)[\\s>/]", options: .regularExpression) != nil { return true }
-        // In Word's body, a table or section properties next to it is fine too.
+        // In Word's body, a table or section properties next to it is fine too; inside a
+        // table cell or a text box the paragraph must stay (empty it instead).
         if kind == .word, !isInsideCell(range, source: text) { return true }
         return false
     }
 
     private func isInsideCell(_ range: NSRange, source: NSString) -> Bool {
         let before = source.substring(to: range.location)
-        let opened = before.components(separatedBy: "<w:tc>").count - 1 + (before.components(separatedBy: "<w:tc ").count - 1)
-        let closed = before.components(separatedBy: "</w:tc>").count - 1
-        return opened > closed
+        func openDepth(_ tag: String) -> Int {
+            let opens = before.components(separatedBy: "<\(tag)>").count - 1
+                + (before.components(separatedBy: "<\(tag) ").count - 1)
+            let closes = before.components(separatedBy: "</\(tag)>").count - 1
+            return opens - closes
+        }
+        if openDepth("w:tc") > 0 { return true }
+        if openDepth("w:txbxContent") > 0 { return true }
+        return false
     }
 
     // MARK: Helpers

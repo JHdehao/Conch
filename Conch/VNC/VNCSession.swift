@@ -1,6 +1,9 @@
 import CoreGraphics
 import Foundation
+import os
 import SwiftUI
+
+private let log = Logger(subsystem: "com.tj.conch", category: "vnc")
 
 /// X11 keysyms the remote screen understands. TrollVNC types printable ASCII and these
 /// named keys; anything else (Chinese, emoji, accented letters) goes over the clipboard.
@@ -67,6 +70,9 @@ final class VNCSession: Identifiable {
     @ObservationIgnored private var connectTask: Task<Void, Never>?
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
     @ObservationIgnored private var sessionPassword: String?
+    /// Staged password policy for this attempt; only applied to Keychain after auth succeeds.
+    @ObservationIgnored private var pendingRemember: Bool?
+    @ObservationIgnored private var pendingPassword: String?
     @ObservationIgnored private var userDisconnected = false
     @ObservationIgnored private var hasConnected = false
     /// Bumped per connection attempt, so events from a replaced client are ignored.
@@ -90,8 +96,9 @@ final class VNCSession: Identifiable {
     }
 
     func submitPassword(_ password: String, remember: Bool) {
-        if remember { try? Keychain.set(password, for: target.passwordAccount) }
         sessionPassword = password
+        pendingPassword = password
+        pendingRemember = remember
         state = .idle
         connect(password: password)
     }
@@ -199,6 +206,15 @@ final class VNCSession: Identifiable {
         lastError = nil
         screenSize = CGSize(width: info.width, height: info.height)
         isPhone = info.name.localizedCaseInsensitiveContains("TrollVNC")
+        if let remember = pendingRemember, let password = pendingPassword {
+            if remember {
+                try? Keychain.set(password, for: target.passwordAccount)
+            } else {
+                Keychain.delete(target.passwordAccount)
+            }
+        }
+        pendingRemember = nil
+        pendingPassword = nil
     }
 
     private func show(_ image: CGImage, _ generation: Int) {
@@ -220,12 +236,17 @@ final class VNCSession: Identifiable {
         switch error as? RFBError {
         case .needsPassword:
             sessionPassword = nil
+            pendingPassword = nil
+            pendingRemember = nil
             state = .needsPassword
             statusMessage = nil
             return
         case .authenticationFailed:
             // A saved or typed password that's wrong: ask again rather than retrying it.
             sessionPassword = nil
+            pendingPassword = nil
+            pendingRemember = nil
+            Keychain.delete(target.passwordAccount)
             passwordRejected = true
             state = .needsPassword
             statusMessage = nil
@@ -280,14 +301,17 @@ final class VNCSession: Identifiable {
 
     /// A finger touching (or still touching) the screen at `point`, in framebuffer pixels.
     func touch(at point: CGPoint, down: Bool) {
-        live?.pointer(x: Int(point.x.rounded()), y: Int(point.y.rounded()), buttons: down ? .left : [])
+        guard let client = live else { return }
+        let x = Int(point.x.rounded()), y = Int(point.y.rounded())
+        let buttons: RFBClient.Buttons = down ? .left : []
+        inputQueue.async { client.pointer(x: x, y: y, buttons: buttons) }
     }
 
     func tap(at point: CGPoint) {
         guard let client = live else { return }
         let x = Int(point.x.rounded()), y = Int(point.y.rounded())
-        client.pointer(x: x, y: y, buttons: .left)
         inputQueue.async {
+            client.pointer(x: x, y: y, buttons: .left)
             usleep(60_000)
             client.pointer(x: x, y: y, buttons: [])
         }
@@ -356,7 +380,10 @@ final class VNCSession: Identifiable {
                 if run.direct {
                     for scalar in run.text.unicodeScalars { if let keysym = VNCKeysym.direct(scalar) { client.tap(keysym) } }
                 } else {
-                    client.sendClipboard(run.text)
+                    guard client.sendClipboard(run.text) else {
+                        log.error("VNC: clipboard text cannot be sent faithfully (no extended clipboard and not Latin-1); skipped paste")
+                        continue
+                    }
                     usleep(150_000)
                     client.tap(0x76, modifiers: [paste])
                     // iOS pastes asynchronously: keys sent sooner land before the pasted text.

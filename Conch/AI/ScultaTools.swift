@@ -11,6 +11,8 @@ final class ScultaToolbox {
     }
 
     static let names: Set<String> = ["sculta_eval", "sculta_render", "sculta_tx", "sculta_docs", "sculta_export"]
+    /// engine.export 支持的格式 + Sculta 源码脚本（exportData 内处理），显式白名单防止路径穿越。
+    static let exportFormats: Set<String> = ["sculta", "forma", "glb", "obj", "stl", "3mf", "step", "svg", "png"]
 
     static func activityLabel(for call: ToolCall) -> String? {
         switch call.name {
@@ -137,15 +139,32 @@ final class ScultaToolbox {
 
         case "sculta_export":
             let fmt = (input["format"]?.string ?? "glb").lowercased()
-            let base = (input["filename"]?.string ?? "sculta-model")
+            guard Self.exportFormats.contains(fmt) else {
+                return ToolOutput(callID: call.id, content: "不支持的导出格式：\(fmt)。可用格式：\(Self.exportFormats.sorted().joined(separator: ", "))", isError: true)
+            }
+            let rawName = input["filename"]?.string ?? "sculta-model"
+            let cleaned = rawName
                 .trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "\0", with: "")
                 .replacingOccurrences(of: "/", with: "-")
-            let safeBase = base.isEmpty ? "sculta-model" : base
+                .replacingOccurrences(of: "\\", with: "-")
+                .replacingOccurrences(of: "..", with: "-")
+            let safeBase = String(cleaned.drop(while: { $0 == "." }))
+            guard !safeBase.isEmpty else {
+                return ToolOutput(callID: call.id, content: "文件名不合法：\(rawName)", isError: true)
+            }
             let relName = "Sculta/\(safeBase).\(fmt)"
+            let folder = SharedFolder.url.appending(path: "Sculta", directoryHint: .isDirectory).standardizedFileURL
+            let dest = folder.appending(path: "\(safeBase).\(fmt)").standardizedFileURL
+            let folderPrefix = folder.path.hasSuffix("/") ? folder.path : folder.path + "/"
+            guard dest.path.hasPrefix(folderPrefix),
+                  dest.deletingLastPathComponent().standardizedFileURL.path == folder.path,
+                  SharedFolder.contains(dest) else {
+                return ToolOutput(callID: call.id, content: "文件名不合法：\(rawName)", isError: true)
+            }
             do {
                 let data = try ws.exportData(format: fmt)
-                let dest = SharedFolder.url.appendingPathComponent(relName)
-                try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                 try data.write(to: dest, options: .atomic)
                 deliverFile(SharedFolder.chatPrefix + relName)
                 return ToolOutput(callID: call.id, content: "已导出至共享文件夹：\(relName)（\(ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file))）。", isError: false)

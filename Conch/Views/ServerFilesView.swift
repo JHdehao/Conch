@@ -66,6 +66,7 @@ final class RemoteFileSession {
     @ObservationIgnored private var sftp: SFTPClient?
     @ObservationIgnored private var connecting: Task<SFTPClient, Error>?
     @ObservationIgnored private var tasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var taskTokens: [String: UUID] = [:]
 
     /// Where downloads go: a folder of their own in the shared folder.
     static var folder: URL {
@@ -156,21 +157,37 @@ final class RemoteFileSession {
     func download(_ entry: Entry) {
         guard downloads[entry.path]?.isRunning != true else { return }
         downloads[entry.path] = Download(total: entry.size)
-        let destination = Self.folder.appending(path: AttachmentStore.safeName(entry.name))
-        tasks[entry.path] = Task {
+        let name = AttachmentStore.safeName(entry.name)
+        let destination = Self.folder.appending(path: name)
+        let staged = Self.folder.appending(path: ".\(name).\(UUID().uuidString.prefix(8)).staged")
+        let token = UUID()
+        taskTokens[entry.path] = token
+        tasks[entry.path] = Task { [weak self] in
             do {
-                _ = try await run { sftp in
-                    try await AgentToolbox.download(entry.path, to: destination, over: sftp) { [weak self] bytes in
+                guard let self else { return }
+                try FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
+                _ = try await self.run { sftp in
+                    try await AgentToolbox.download(entry.path, to: staged, over: sftp) { [weak self] bytes in
                         self?.downloads[entry.path]?.received = bytes
                     }
                 }
-                downloads[entry.path]?.phase = .done(destination)
+                // 只有完整下载到临时文件后才替换目标，失败/重试不会破坏已有文件。
+                if FileManager.default.fileExists(atPath: destination.path) {
+                    _ = try FileManager.default.replaceItemAt(destination, withItemAt: staged)
+                } else {
+                    try FileManager.default.moveItem(at: staged, to: destination)
+                }
+                self.downloads[entry.path]?.phase = .done(destination)
             } catch is CancellationError {
-                downloads[entry.path] = nil
+                self?.downloads[entry.path] = nil
             } catch {
-                downloads[entry.path]?.phase = .failed(Self.message(for: error))
+                self?.downloads[entry.path]?.phase = .failed(Self.message(for: error))
             }
-            tasks[entry.path] = nil
+            try? FileManager.default.removeItem(at: staged)
+            if let self, self.taskTokens[entry.path] == token {
+                self.tasks[entry.path] = nil
+                self.taskTokens[entry.path] = nil
+            }
         }
     }
 

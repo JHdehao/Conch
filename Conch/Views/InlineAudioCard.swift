@@ -69,11 +69,18 @@ struct InlineAudioCard: View {
     }
 
     private func load() async {
+        teardown()
+        player = nil
+        isPlaying = false
+        current = 0
+        duration = 0
+        failure = nil
         isLoading = true
         var url = attachment.localURL
         if url == nil, let fetch {
             url = try? await fetch(attachment)
         }
+        guard !Task.isCancelled else { return }
         guard let url else {
             failure = String(localized: "音频下载失败")
             isLoading = false
@@ -86,23 +93,27 @@ struct InlineAudioCard: View {
         if let seconds = try? await item.asset.load(.duration).seconds, seconds.isFinite, seconds > 0 {
             duration = seconds
         }
+        guard !Task.isCancelled else {
+            teardown()
+            return
+        }
         timeObserver = player.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main
-        ) { time in
+        ) { [weak player] time in
             let seconds = time.seconds
             guard seconds.isFinite else { return }
             current = seconds
-            if duration <= 0, let itemDuration = player.currentItem?.duration.seconds,
+            if duration <= 0, let itemDuration = player?.currentItem?.duration.seconds,
                itemDuration.isFinite, itemDuration > 0 {
                 duration = itemDuration
             }
         }
         endObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
-        ) { _ in
+        ) { [weak player] _ in
             isPlaying = false
             current = 0
-            player.seek(to: .zero)
+            player?.seek(to: .zero)
         }
         isLoading = false
     }
@@ -129,11 +140,14 @@ struct InlineAudioCard: View {
     }
 
     private func teardown() {
-        if let timeObserver { player?.removeTimeObserver(timeObserver) }
+        if let timeObserver, let player { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = nil
         player?.pause()
+        player = nil
+        isPlaying = false
+        isLoading = false
     }
 
     private static func clock(_ seconds: Double) -> String {

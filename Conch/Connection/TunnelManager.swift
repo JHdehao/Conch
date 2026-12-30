@@ -33,6 +33,8 @@ final class TunnelManager {
     private(set) var all: [UUID: [Tunnel]]
     private var listeners: [UUID: NWListener] = [:]
     private var clients: [UUID: SSHClient] = [:]
+    /// Invalidates an in-flight `start` when the tunnel is stopped, removed or restarted.
+    private var generations: [UUID: Int] = [:]
     private let defaultsKey = "tunnels"
 
     init() {
@@ -76,6 +78,8 @@ final class TunnelManager {
 
     func start(_ tunnel: Tunnel, target: ConnectionTarget) async {
         guard states[tunnel.id] != .running, states[tunnel.id] != .starting else { return }
+        let generation = (generations[tunnel.id] ?? 0) + 1
+        generations[tunnel.id] = generation
         states[tunnel.id] = .starting
 
         let password: String?
@@ -89,38 +93,54 @@ final class TunnelManager {
         do {
             let connection = try await SSHConnector.connect(target: target, password: password, prompts: prompts)
             let client = connection.client
-
-            guard let port = NWEndpoint.Port(rawValue: UInt16(clamping: tunnel.localPort)) else {
-                throw TunnelError.badPort
+            guard generations[tunnel.id] == generation,
+                  states[tunnel.id] == .starting,
+                  all[tunnel.hostID]?.contains(where: { $0.id == tunnel.id }) == true else {
+                try? await client.close()
+                return
             }
-            let parameters = NWParameters.tcp
-            parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: port)
-            let listener = try NWListener(using: parameters)
-            listener.newConnectionHandler = { [weak self] peer in
-                Task { @MainActor in
-                    self?.serve(peer, tunnel: tunnel, client: client)
+            do {
+                guard let port = NWEndpoint.Port(rawValue: UInt16(clamping: tunnel.localPort)) else {
+                    throw TunnelError.badPort
                 }
-            }
-            listener.stateUpdateHandler = { [weak self] state in
-                Task { @MainActor [weak self] in
-                    switch state {
-                    case .ready: self?.states[tunnel.id] = .running
-                    case .failed(let error):
-                        self?.teardown(tunnel)
-                        self?.states[tunnel.id] = .failed(error.localizedDescription)
-                    default: break
+                let parameters = NWParameters.tcp
+                parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: port)
+                let listener = try NWListener(using: parameters)
+                listener.newConnectionHandler = { [weak self] peer in
+                    Task { @MainActor in
+                        self?.serve(peer, tunnel: tunnel, client: client)
                     }
                 }
+                listener.stateUpdateHandler = { [weak self] state in
+                    Task { @MainActor [weak self] in
+                        switch state {
+                        case .ready:
+                            guard let self, self.generations[tunnel.id] == generation else { return }
+                            self.states[tunnel.id] = .running
+                        case .failed(let error):
+                            guard let self, self.generations[tunnel.id] == generation else { return }
+                            self.teardown(tunnel)
+                            self.states[tunnel.id] = .failed(error.localizedDescription)
+                        default: break
+                        }
+                    }
+                }
+                listener.start(queue: .main)
+                listeners[tunnel.id] = listener
+                clients[tunnel.id] = client
+            } catch {
+                try? await client.close()
+                throw error
             }
-            listener.start(queue: .main)
-            listeners[tunnel.id] = listener
-            clients[tunnel.id] = client
         } catch {
-            states[tunnel.id] = .failed(error.localizedDescription)
+            if generations[tunnel.id] == generation {
+                states[tunnel.id] = .failed(error.localizedDescription)
+            }
         }
     }
 
     func stop(_ tunnel: Tunnel) {
+        generations[tunnel.id, default: 0] += 1
         teardown(tunnel)
         states[tunnel.id] = .stopped
     }
@@ -193,7 +213,11 @@ final class TunnelBridge: ChannelDuplexHandler, @unchecked Sendable {
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         var buffer = unwrapInboundIn(data)
         guard let bytes = buffer.readBytes(length: buffer.readableBytes), !bytes.isEmpty else { return }
-        connection.send(content: Data(bytes), completion: .contentProcessed { _ in })
+        connection.send(content: Data(bytes), completion: .contentProcessed { [weak self] error in
+            guard let self, error != nil else { return }
+            self.handlerContext?.close(promise: nil)
+            self.connection.cancel()
+        })
     }
 
     func channelInactive(context: ChannelHandlerContext) {

@@ -22,6 +22,7 @@ final class AgentConnection {
     @ObservationIgnored private var client: SSHClient?
     @ObservationIgnored private var keepAlive: SSHKeepAlive?
     @ObservationIgnored private var connecting: Task<SSHClient, Error>?
+    @ObservationIgnored private var connectingID: UUID?
     @ObservationIgnored private var sessionPassword: String?
     @ObservationIgnored private var passwordContinuation: CheckedContinuation<String?, Never>?
     @ObservationIgnored var activeDownloads: [String: Task<URL, Error>] = [:]
@@ -56,10 +57,21 @@ final class AgentConnection {
     func connectedClient() async throws -> SSHClient {
         if let client, client.isConnected { return client }
         if let connecting { return try await connecting.value }
+        let id = UUID()
         let task = Task { try await self.openClient() }
         connecting = task
-        defer { connecting = nil }
+        connectingID = id
+        defer {
+            if connectingID == id {
+                connecting = nil
+                connectingID = nil
+            }
+        }
         let client = try await task.value
+        guard connectingID == id, !task.isCancelled else {
+            Task { try? await client.close() }
+            throw CancellationError()
+        }
         self.client = client
         return client
     }
@@ -88,6 +100,10 @@ final class AgentConnection {
         })
         do {
             let connection = try await SSHConnector.connect(target: target, password: password, prompts: prompts)
+            if Task.isCancelled {
+                try? await connection.client.close()
+                throw CancellationError()
+            }
             sessionPassword = password
             // Agents can think for minutes without output; keep NATs and Tailscale
             // from dropping the idle link, and notice quickly when it does die.
@@ -105,6 +121,7 @@ final class AgentConnection {
         } catch TransportError.authenticationFailed where target.authMethod == .password {
             // A saved password that no longer works shouldn't be retried forever.
             sessionPassword = nil
+            Keychain.delete(target.passwordAccount)
             throw TransportError.authenticationFailed
         }
     }
@@ -117,6 +134,14 @@ final class AgentConnection {
     func disconnect() {
         keepAlive?.stop()
         keepAlive = nil
+        connecting?.cancel()
+        connecting = nil
+        connectingID = nil
+        if let continuation = passwordContinuation {
+            passwordContinuation = nil
+            needsPassword = false
+            continuation.resume(returning: nil)
+        }
         let client = client
         self.client = nil
         #if os(iOS)
@@ -188,7 +213,11 @@ final class AgentConnection {
                 if let stallTimeout {
                     group.addTask {
                         while true {
-                            try await Task.sleep(for: .seconds(5))
+                            do {
+                                try await Task.sleep(for: .seconds(5))
+                            } catch is CancellationError {
+                                return
+                            }
                             if heard.silence > stallTimeout { throw TransportError.connectionLost }
                         }
                     }

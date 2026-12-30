@@ -47,7 +47,7 @@ enum KeyManager {
 
         guard let cipher = reader.readString(),
               reader.readString() != nil, // kdf name
-              reader.readString() != nil, // kdf options
+              reader.readBytes() != nil, // kdf options (binary SSH string: bcrypt salt+rounds)
               let count = reader.readUInt32(), count >= 1,
               let publicBlob = reader.readBytes()
         else { throw KeyError.unsupportedFormat }

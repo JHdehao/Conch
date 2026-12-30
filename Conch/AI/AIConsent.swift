@@ -22,7 +22,11 @@ enum AIConsent {
     }
 
     static func revoke(_ config: AIConfiguration) {
-        UserDefaults.standard.set(granted.filter { $0 != id(config) }, forKey: key)
+        // Remove both variants regardless of the current web-lookup switch, so a grant
+        // made while it was on (or off) cannot linger after consent is withdrawn.
+        let base = "\(config.provider.rawValue)|\(config.serviceHost)"
+        let ids: Set<String> = [base, base + "|web"]
+        UserDefaults.standard.set(granted.filter { !ids.contains($0) }, forKey: key)
     }
 
     private static var granted: [String] {

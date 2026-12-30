@@ -33,12 +33,20 @@ struct ConchApp: App {
         #if HOT_RELOAD
         HotReloader.start()  // Linux 编的开发包：等 tools/linux-dev.sh 推来的换入（HotReload.swift）
         #endif
+        #if os(iOS)
         // The built-in Linux was removed (2026-09-30); its Alpine system and installed
-        // packages sat in Application Support/Linux. The shared folder is elsewhere (Documents).
-        DispatchQueue.global(qos: .utility).async {
-            try? FileManager.default.removeItem(at: URL.applicationSupportDirectory.appending(path: "Linux", directoryHint: .isDirectory))
+        // packages sat in Application Support/Linux on iOS only. The shared folder is
+        // elsewhere (Documents). Never touch a global ~/Library path on macOS, and only
+        // run the cleanup once.
+        let linuxCleanupKey = "legacyLinuxDirectoryCleaned"
+        if !UserDefaults.standard.bool(forKey: linuxCleanupKey) {
+            DispatchQueue.global(qos: .utility).async {
+                try? FileManager.default.removeItem(at: URL.applicationSupportDirectory.appending(path: "Linux", directoryHint: .isDirectory))
+                UserDefaults.standard.set(true, forKey: linuxCleanupKey)
+            }
         }
-        #if DEBUG && os(iOS) && CONCH_SCULTA
+        #endif
+        #if DEBUG
         ScultaSelfCheck.scheduleIfRequested()
         #endif
     }
@@ -47,7 +55,7 @@ struct ConchApp: App {
         WindowGroup {
             ContentView()
         }
-        .onChange(of: scenePhase) { _, phase in
+        .onChange(of: scenePhase, initial: true) { _, phase in
             #if os(iOS)
             // iOS suspends apps shortly after they leave the screen. Ask for the
             // extra grace period so a quick app switch doesn't drop sessions; on

@@ -1,4 +1,4 @@
-// Sculta workspace facade (GPL-3.0-or-later; optional CAD engine gated by CONCH_SCULTA).
+// Migrated from forma-ios (now Sculta; GPL-3.0-or-later).
 #if os(iOS)
 import Foundation
 import simd
@@ -67,14 +67,29 @@ final class ScultaWorkspace {
     private(set) var script: String = ""
     private(set) var glb: Data?
     private(set) var stats: ScultaModelStats?
-    private(set) var revision = 0
+    private(set) var revision: Int
 
-    private var previewsDir: URL {
+    private static var previewsDirectory: URL {
         let dir = URL.applicationSupportDirectory
             .appendingPathComponent("Sculta", isDirectory: true)
             .appendingPathComponent("previews", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
+    }
+
+    private var previewsDir: URL { Self.previewsDirectory }
+
+    init() {
+        let dir = Self.previewsDirectory
+        let existing = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        let maxRevision = existing.compactMap { name -> Int? in
+            guard name.hasSuffix(".glb") else { return nil }
+            let stem = String(name.dropLast(4))
+            guard let range = stem.range(of: "-r", options: .backwards),
+                  let n = Int(stem[range.upperBound...]) else { return nil }
+            return n
+        }.max() ?? -1
+        revision = maxRevision + 1
     }
 
     /// Evaluates a Sculta-Pipe script from Conch Assistant, writes a cached `.glb` preview file,

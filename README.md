@@ -100,7 +100,7 @@ On remote servers you only need `ssh` and your agent CLIs (`claude`, `codex`, et
 
 ## Contributing
 
-Issues and PRs are welcome. By submitting a contribution you agree that it may be distributed under the GPL-3.0 and that the maintainer may also relicense it (for example, to publish Conch on the App Store).
+Issues and PRs are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [SECURITY.md](SECURITY.md). See [CHANGELOG.md](CHANGELOG.md) for release notes. By submitting a contribution you agree that it may be distributed under the GPL-3.0 and that the maintainer may also relicense it (for example, to publish Conch on the App Store).
 
 ## License
 

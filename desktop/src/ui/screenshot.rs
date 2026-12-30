@@ -10,6 +10,16 @@ use crate::model::Attachment;
 use crate::theme::{Palette, radius, ty};
 use crate::{AttachTarget, State, runtime};
 
+/// 防止小窗口下 `lo > hi` 触发 `f32::clamp` panic。
+#[inline]
+fn safe_clamp(v: f32, lo: f32, hi: f32) -> f32 {
+    if lo <= hi {
+        v.clamp(lo, hi)
+    } else {
+        lo.clamp(0.0, 1.0)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnnotTool {
     Crop,
@@ -192,32 +202,32 @@ impl ScreenshotEditorState {
                             self.crop = [nx0, ny0, nx0 + bw, ny0 + bh];
                         }
                         CropDragKind::ResizeN => {
-                            self.crop[1] = (oy0 + dv).clamp(0.0, oy1 - min_v);
+                            self.crop[1] = safe_clamp(oy0 + dv, 0.0, oy1 - min_v);
                         }
                         CropDragKind::ResizeS => {
-                            self.crop[3] = (oy1 + dv).clamp(oy0 + min_v, 1.0);
+                            self.crop[3] = safe_clamp(oy1 + dv, oy0 + min_v, 1.0);
                         }
                         CropDragKind::ResizeW => {
-                            self.crop[0] = (ox0 + du).clamp(0.0, ox1 - min_u);
+                            self.crop[0] = safe_clamp(ox0 + du, 0.0, ox1 - min_u);
                         }
                         CropDragKind::ResizeE => {
-                            self.crop[2] = (ox1 + du).clamp(ox0 + min_u, 1.0);
+                            self.crop[2] = safe_clamp(ox1 + du, ox0 + min_u, 1.0);
                         }
                         CropDragKind::ResizeNW => {
-                            self.crop[0] = (ox0 + du).clamp(0.0, ox1 - min_u);
-                            self.crop[1] = (oy0 + dv).clamp(0.0, oy1 - min_v);
+                            self.crop[0] = safe_clamp(ox0 + du, 0.0, ox1 - min_u);
+                            self.crop[1] = safe_clamp(oy0 + dv, 0.0, oy1 - min_v);
                         }
                         CropDragKind::ResizeNE => {
-                            self.crop[2] = (ox1 + du).clamp(ox0 + min_u, 1.0);
-                            self.crop[1] = (oy0 + dv).clamp(0.0, oy1 - min_v);
+                            self.crop[2] = safe_clamp(ox1 + du, ox0 + min_u, 1.0);
+                            self.crop[1] = safe_clamp(oy0 + dv, 0.0, oy1 - min_v);
                         }
                         CropDragKind::ResizeSW => {
-                            self.crop[0] = (ox0 + du).clamp(0.0, ox1 - min_u);
-                            self.crop[3] = (oy1 + dv).clamp(oy0 + min_v, 1.0);
+                            self.crop[0] = safe_clamp(ox0 + du, 0.0, ox1 - min_u);
+                            self.crop[3] = safe_clamp(oy1 + dv, oy0 + min_v, 1.0);
                         }
                         CropDragKind::ResizeSE => {
-                            self.crop[2] = (ox1 + du).clamp(ox0 + min_u, 1.0);
-                            self.crop[3] = (oy1 + dv).clamp(oy0 + min_v, 1.0);
+                            self.crop[2] = safe_clamp(ox1 + du, ox0 + min_u, 1.0);
+                            self.crop[3] = safe_clamp(oy1 + dv, oy0 + min_v, 1.0);
                         }
                         CropDragKind::None => {}
                     }

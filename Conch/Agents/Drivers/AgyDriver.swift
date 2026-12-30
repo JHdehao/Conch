@@ -203,11 +203,12 @@ struct AgyDriver: AgentDriver {
           fi
           printf '@@S\\t%s\\t%s\\n' "$m" "$f"
           id=$(basename "$f" .db)
+          id_sql=$(printf '%s' "$id" | sed "s/'/''/g")
           printf 'C\\t"cwd":"%s"\\n' "$HOME"
-          t=$(sqlite3 "$db" "select title from conversation_summaries where conversation_id='$id'" 2>/dev/null)
-          [ -z "$t" ] && t=$(sqlite3 "$db" "select preview from conversation_summaries where conversation_id='$id'" 2>/dev/null | head -c 80)
+          t=$(sqlite3 "$db" "select title from conversation_summaries where conversation_id='$id_sql'" 2>/dev/null)
+          [ -z "$t" ] && t=$(sqlite3 "$db" "select preview from conversation_summaries where conversation_id='$id_sql'" 2>/dev/null | head -c 80)
           printf 'T\\t"title":"%s"\\n' "$(printf '%s' "$t" | tr -d '"' | tr '\\n' ' ')"
-          printf 'L\\t"lastPrompt":"%s"\\n' "$(sqlite3 "$db" "select preview from conversation_summaries where conversation_id='$id'" 2>/dev/null | head -c 200 | tr -d '"' | tr '\\n' ' ')"
+          printf 'L\\t"lastPrompt":"%s"\\n' "$(sqlite3 "$db" "select preview from conversation_summaries where conversation_id='$id_sql'" 2>/dev/null | head -c 200 | tr -d '"' | tr '\\n' ' ')"
         done
         fi
         """
@@ -225,10 +226,10 @@ struct AgyDriver: AgentDriver {
         p = subprocess.Popen(
             ["agy", "acp", "--stdio", "--app-data-dir", agy_dir],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            text=True, bufsize=1
+            text=False, bufsize=0
         )
         def send(o):
-            p.stdin.write(json.dumps(o) + "\\n")
+            p.stdin.write((json.dumps(o) + "\\n").encode("utf-8"))
             p.stdin.flush()
         send({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"conch","version":"0.1"}}})
         send({"jsonrpc":"2.0","id":2,"method":"session/load","params":{"sessionId":sid,"cwd":cwd,"mcpServers":[]}})
@@ -242,9 +243,11 @@ struct AgyDriver: AgentDriver {
             line = p.stdout.readline()
             if not line:
                 break
-            sys.stdout.write(line)
+            text_line = line.decode("utf-8", "replace")
+            sys.stdout.write(text_line)
+            sys.stdout.flush()
             try:
-                obj = json.loads(line)
+                obj = json.loads(text_line)
                 if obj.get("id") == 2:
                     break
             except Exception:

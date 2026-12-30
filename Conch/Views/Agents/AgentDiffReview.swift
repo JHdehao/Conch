@@ -269,13 +269,15 @@ struct DiffReviewLine: Identifiable, Equatable {
             var text = raw
             if raw.hasPrefix("diff --git ") {
                 kind = .file
+                sawHunk = false
                 if let range = raw.range(of: " b/") { file = String(raw[range.upperBound...]) }
             } else if raw.hasPrefix("@@") {
                 kind = .hunk
                 sawHunk = true
                 if let old = number(after: "-", in: raw) { oldNo = old }
                 if let new = number(after: "+", in: raw) { newNo = new }
-            } else if raw.hasPrefix("+++") || raw.hasPrefix("---") || raw.hasPrefix("index ")
+            } else if (!sawHunk && (raw.hasPrefix("+++") || raw.hasPrefix("---")))
+                        || raw.hasPrefix("index ")
                         || raw.hasPrefix("new file") || raw.hasPrefix("deleted file")
                         || raw.hasPrefix("old mode") || raw.hasPrefix("new mode")
                         || raw.hasPrefix("similarity index") || raw.hasPrefix("rename ")

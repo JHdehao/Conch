@@ -1,13 +1,13 @@
 //! 纯 Rust `tokio` 异步多机运行时：
 //! - 解析 `~/.ssh/config` + 本机直连
 //! - SSH `ControlMaster` 连接复用
-//! - 并发探测 5 种代理与活跃 `~/.conch/runs/`
-//! - 启动新 run / 多端 attach 续读 / FIFO 插话 / 停止 / git diff & worktree
+//! - 并发探测 5 种代理
+//! - 启动新 run / FIFO 插话 / 停止 / git diff & worktree
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 
 use crate::StateHandle;
 use serde_json::Value;
@@ -17,7 +17,7 @@ use tokio::runtime::Runtime;
 use tokio::task::AbortHandle;
 
 use crate::model::{
-    AccountBalance, ActiveRun, AgentKind, AgentProbe, AgentUsageSnapshot, ChatItem, ContextSegment, ConvStatus,
+    AccountBalance, AgentKind, AgentProbe, AgentUsageSnapshot, ChatItem, ContextSegment, ConvStatus,
     HistorySession, HostInfo, PermissionPolicy, QuotaGroup, QuotaWindow, WorktreeInfo, now_unix_secs,
 };
 use crate::parsers::{self, ParsedEvent};
@@ -65,29 +65,17 @@ pub fn abort_task(conv_id: &str) {
 }
 
 /// 零硬编码解析 `~/.ssh/config` 并加上本机节点。
-/// 自动按 `(HostName, Port)` 与 `HostKeyAlias` 归并指向同一台主机的备用链路别名（如 `server-1` / `server-ts` / `server-fast`），
+/// 自动按 `(HostName, Port)` 与 `HostKeyAlias` 归并指向同一台主机的备用链路别名（如 `OCI` / `oci-ts` / `oci-fast`），
 /// 保留排在最前面的主别名，避免重复显示主机和重复扫描历史会话。
-/// 跨平台用户主目录（Unix 优先 `HOME`，Windows 优先 `USERPROFILE`）。
-pub fn home_dir() -> PathBuf {
-    std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-}
-
 pub fn discover_hosts() -> Vec<HostInfo> {
     let local_name = std::fs::read_to_string("/etc/hostname")
         .ok()
-        .or_else(|| std::env::var("COMPUTERNAME").ok())
-        .or_else(|| std::env::var("HOSTNAME").ok())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "local".into());
     let mut hosts = vec![HostInfo::local(local_name)];
 
-    let cfg = home_dir().join(".ssh/config");
+    let cfg = PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".ssh/config");
     let Ok(raw) = std::fs::read_to_string(cfg) else {
         return hosts;
     };
@@ -154,7 +142,6 @@ pub fn discover_hosts() -> Vec<HostInfo> {
                         probing: false,
                         last_error: String::new(),
                         agents: Vec::new(),
-                        active_runs: Vec::new(),
                         history_sessions: Vec::new(),
                     },
                     port: String::new(),
@@ -265,7 +252,8 @@ pub fn sanitize_ssh_error(stderr_bytes: &[u8], exit_code: Option<i32>) -> String
 async fn run_capture(host_id: &str, script: &str, timeout_secs: u64) -> Result<String, String> {
     let wrapped = scripts::wrap_login_sh(script);
     let mut cmd = build_shell_command(host_id, &wrapped);
-    cmd.stdin(Stdio::null())
+    cmd.kill_on_drop(true)
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
@@ -303,34 +291,6 @@ fn parse_probe_output(out: &str) -> (String, Vec<AgentProbe>) {
         }
     }
     (home, probes)
-}
-
-fn parse_runs_output(host_id: &str, out: &str) -> Vec<ActiveRun> {
-    let mut runs = Vec::new();
-    for ln in out.lines() {
-        let Ok(v) = serde_json::from_str::<Value>(ln.trim()) else { continue };
-        let Some(run_dir) = v.get("runDir").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
-            continue;
-        };
-        let Some(kind) = v.get("kind").and_then(Value::as_str).and_then(AgentKind::from_str_loose) else {
-            continue;
-        };
-        let run_id = run_dir.trim_end_matches('/').rsplit('/').next().unwrap_or(run_dir).to_string();
-        runs.push(ActiveRun {
-            host_id: host_id.to_string(),
-            run_dir: run_dir.to_string(),
-            run_id,
-            kind,
-            cwd: v.get("cwd").and_then(Value::as_str).unwrap_or("~").to_string(),
-            title: v.get("title").and_then(Value::as_str).unwrap_or("").to_string(),
-            session_id: v.get("sessionId").and_then(Value::as_str).unwrap_or("").to_string(),
-            mtime: v.get("mtime").and_then(Value::as_i64).unwrap_or(0),
-            size: v.get("size").and_then(Value::as_u64).unwrap_or(0),
-            waiting_approval: v.get("waiting").and_then(Value::as_i64).unwrap_or(0) != 0,
-        });
-    }
-    runs.sort_by(|a, b| b.mtime.cmp(&a.mtime));
-    runs
 }
 
 fn parse_history_sessions_output(host_id: &str, out: &str) -> Vec<HistorySession> {
@@ -461,7 +421,7 @@ pub fn load_history_session(
     });
 }
 
-/// 探测指定主机（5 种代理可用性 + 当前活跃 ~/.conch/runs/）。
+/// 探测指定主机（5 种代理可用性）。
 pub fn probe_host(handle: StateHandle, host_id: String) {
     let h_clone = handle.clone();
     let hid_mark = host_id.clone();
@@ -477,10 +437,6 @@ pub fn probe_host(handle: StateHandle, host_id: String) {
         match probe_res {
             Ok(out) => {
                 let (home, agents) = parse_probe_output(&out);
-                let runs = run_capture(&host_id, &scripts::list_runs_script(), 10)
-                    .await
-                    .map(|r| parse_runs_output(&host_id, &r))
-                    .unwrap_or_default();
                 let history = run_capture(&host_id, &scripts::list_history_sessions_script(15), 12)
                     .await
                     .map(|r| parse_history_sessions_output(&host_id, &r))
@@ -491,7 +447,6 @@ pub fn probe_host(handle: StateHandle, host_id: String) {
                         h.probing = false;
                         h.home_dir = home;
                         h.agents = agents;
-                        h.active_runs = runs;
                         h.history_sessions = history;
                         h.last_error.clear();
                     }
@@ -508,24 +463,6 @@ pub fn probe_host(handle: StateHandle, host_id: String) {
             }
         }
     });
-}
-
-/// 仅刷新所有在线主机的活跃 runs（轻量 10s 轮询）。
-pub fn refresh_all_runs(handle: StateHandle, host_ids: Vec<String>) {
-    for hid in host_ids {
-        let h = handle.clone();
-        runtime().spawn(async move {
-            if let Ok(out) = run_capture(&hid, &scripts::list_runs_script(), 8).await {
-                let runs = parse_runs_output(&hid, &out);
-                h.update(move |st, tx| { tx.instant();
-                    if let Some(host) = st.hosts.iter_mut().find(|x| x.id == hid) {
-                        host.online = true;
-                        host.active_runs = runs;
-                    }
-                });
-            }
-        });
-    }
 }
 
 fn spawn_stream_reader(
@@ -553,7 +490,8 @@ fn spawn_stream_reader_ex(
             .as_ref()
             .map(|(r, l)| (r.as_str(), l.as_str()));
         let mut cmd = build_shell_command_ex(&host_id, &wrapped, fwd_ref);
-        cmd.stdin(Stdio::null())
+        cmd.kill_on_drop(true)
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
@@ -571,6 +509,19 @@ fn spawn_stream_reader_ex(
                 return;
             }
         };
+
+        // 后台持续排空 stderr，避免 SSH 警告或代理错误输出超过 64KB 管道缓冲导致子进程写阻塞挂死。
+        if let Some(mut stderr) = child.stderr.take() {
+            runtime().spawn(async move {
+                use tokio::io::AsyncReadExt;
+                let mut sink = [0u8; 4096];
+                while let Ok(n) = stderr.read(&mut sink).await {
+                    if n == 0 {
+                        break;
+                    }
+                }
+            });
+        }
 
         let Some(stdout) = child.stdout.take() else { return };
         let mut lines = BufReader::new(stdout).lines();
@@ -1083,11 +1034,23 @@ pub async fn run_room_participant_turn(
     let script = scripts::launch_run_script_ex(&run_id, kind, &cwd, &prompt, session_id.as_deref(), &extra);
     let wrapped = scripts::wrap_login_sh(&script);
     let mut cmd = build_shell_command(&host_id, &wrapped);
-    cmd.stdin(Stdio::null())
+    cmd.kill_on_drop(true)
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
     let mut child = cmd.spawn().map_err(|e| format!("启动代理失败：{e}"))?;
+    if let Some(mut stderr) = child.stderr.take() {
+        runtime().spawn(async move {
+            use tokio::io::AsyncReadExt;
+            let mut sink = [0u8; 4096];
+            while let Ok(n) = stderr.read(&mut sink).await {
+                if n == 0 {
+                    break;
+                }
+            }
+        });
+    }
     let stdout = child.stdout.take().ok_or_else(|| "无法读取代理输出流".to_string())?;
     let mut lines = BufReader::new(stdout).lines();
 
@@ -1133,31 +1096,6 @@ pub async fn run_room_participant_turn(
 }
 
 /// 启动一个新回合（若 isolate_worktree=true，先在目标主机自动建 `.worktrees/<slug>` 隔离工作树，防止并行冲突）。
-#[allow(clippy::too_many_arguments)]
-pub fn start_turn(
-    handle: StateHandle,
-    conv_id: String,
-    host_id: String,
-    kind: AgentKind,
-    cwd: String,
-    prompt: String,
-    session_id: Option<String>,
-    isolate_worktree: bool,
-) {
-    start_turn_configured(
-        handle,
-        conv_id,
-        host_id,
-        kind,
-        cwd,
-        prompt,
-        session_id,
-        isolate_worktree,
-        None,
-        PermissionPolicy::Auto,
-    );
-}
-
 #[allow(clippy::too_many_arguments)]
 pub fn start_turn_configured(
     handle: StateHandle,
@@ -1226,13 +1164,6 @@ pub fn start_turn_configured(
     });
 }
 
-/// 多端接力：attach 到其他设备（如手机 Conch）正在运行的 `~/.conch/runs/<id>`。
-pub fn attach_run(handle: StateHandle, conv_id: String, host_id: String, kind: AgentKind, run_dir: String) {
-    // attach 模式 remove_on_exit = false，不清理发起端目录
-    let script = scripts::attach_script(&run_dir, 0, false);
-    spawn_stream_reader(handle, conv_id, host_id, kind, script);
-}
-
 /// 运行中插话（写 `in` FIFO）。
 pub fn inject_mid_turn(
     handle: StateHandle,
@@ -1267,7 +1198,7 @@ pub fn inject_mid_turn(
 }
 
 /// 构造与手机端 Conch（`AgentParsers.swift` / `CodexAppServer.swift` / `AgyAcpSession.swift`）
-/// 100% 协议一致的决策/审批回包 JSON，支持跨端接力同一 `~/.conch/runs/<id>/in` FIFO 互操作。
+/// 100% 协议一致的决策/审批回包 JSON，与同一 `~/.conch/runs/<id>/in` FIFO 互操作。
 pub fn build_decision_reply_payload(
     kind: AgentKind,
     decision_id: &str,
@@ -1433,28 +1364,15 @@ pub fn reply_to_decision(
     });
 }
 
-/// 停止会话（若为 attach 模式，只断本地流不杀远端进程；本端发起则终止远端进程树）。
+/// 停止会话（终止远端进程树）。
 pub fn stop_conversation(
     handle: StateHandle,
     conv_id: String,
     host_id: String,
-    is_attached: bool,
     pid: Option<i32>,
     run_dir: Option<String>,
 ) {
     abort_task(&conv_id);
-    if is_attached {
-        handle.update(move |st, tx| { tx.instant();
-            st.unread_keys.remove(&format!("conv:{conv_id}"));
-            if let Some(c) = st.conversations.iter_mut().find(|x| x.id == conv_id) {
-                c.user_stopped_at = Some(crate::model::now_unix_secs());
-                c.status = ConvStatus::Done;
-                c.pending_followups.clear();
-                c.items.push(ChatItem::Notice { text: "已断开接力监听（未终止远端进程）".into() });
-            }
-        });
-        return;
-    }
     if let Some(p) = pid {
         let cid_mark = conv_id.clone();
         handle.update(move |st, tx| {
@@ -1526,36 +1444,10 @@ pub fn load_git_context(handle: StateHandle, conv_id: String, host_id: String, c
     });
 }
 
-/// 启动后台每 15s 轻量刷新活跃 runs 的循环。
-pub fn start_background_poller(handle: StateHandle) {
-    let h = Arc::new(handle);
-    runtime().spawn(async move {
-        loop {
-            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
-            let host_ids = Arc::new(Mutex::new(Vec::<String>::new()));
-            let ids_c = host_ids.clone();
-            h.update(move |st, tx| { tx.instant();
-                if let Ok(mut g) = ids_c.lock() {
-                    *g = st.hosts.iter().filter(|x| x.online).map(|x| x.id.clone()).collect();
-                }
-            });
-            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
-            let list = host_ids.lock().map(|g| g.clone()).unwrap_or_default();
-            if !list.is_empty() {
-                refresh_all_runs((*h).clone(), list);
-            }
-        }
-    });
-}
-
-/// 附件输出目录：优先 `$XDG_CACHE_HOME/conch-rune/attachments`，默认 `<home>/.cache/conch-rune/attachments`。
+/// 附件输出目录：`~/data/tmp/conch-attachments`（严守 Home 根零污染规则）。
 pub fn attachments_dir() -> PathBuf {
-    let base = std::env::var("XDG_CACHE_HOME")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home_dir().join(".cache"));
-    let dir = base.join("conch-rune/attachments");
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+    let dir = PathBuf::from(home).join("data/tmp/conch-attachments");
     let _ = std::fs::create_dir_all(&dir);
     dir
 }
@@ -1739,73 +1631,30 @@ pub fn pick_files_for_target(handle: StateHandle, target: crate::AttachTarget) {
     });
 }
 
-/// 从系统剪贴板粘贴 PNG 图片作为附件（Linux Wayland / macOS / Windows）。
+/// 从 Wayland 剪贴板粘贴 PNG 图片作为附件。
 pub fn paste_clipboard_image_for_target(handle: StateHandle, target: crate::AttachTarget) {
     runtime().spawn(async move {
+        let Ok(types) = Command::new("wl-paste").arg("--list-types").output().await else {
+            return;
+        };
+        let list = String::from_utf8_lossy(&types.stdout);
+        if !list.lines().any(|l| l.trim() == "image/png") {
+            return;
+        }
+        let Ok(img) = Command::new("wl-paste").args(["--type", "image/png"]).output().await else {
+            return;
+        };
+        if !img.status.success() || img.stdout.is_empty() {
+            return;
+        }
         let ts = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis())
             .unwrap_or(0);
         let path = attachments_dir().join(format!("clip-{ts}.png"));
-
-        #[cfg(target_os = "macos")]
-        {
-            let script = format!(
-                "set f to POSIX file \"{}\"\n\
-                 try\n\
-                   set d to the clipboard as «class PNGf»\n\
-                   set refn to open for access f with write permission\n\
-                   set eof refn to 0\n\
-                   write d to refn\n\
-                   close access refn\n\
-                 on error\n\
-                   error number -1\n\
-                 end try",
-                path.to_string_lossy().replace('\"', "\\\"")
-            );
-            let Ok(out) = Command::new("osascript").args(["-e", &script]).output().await else {
-                return;
-            };
-            if !out.status.success() || !path.exists() {
-                return;
-            }
+        if std::fs::write(&path, &img.stdout).is_err() {
+            return;
         }
-        #[cfg(target_os = "windows")]
-        {
-            let ps = format!(
-                "Add-Type -AssemblyName System.Windows.Forms; \
-                 $img = [System.Windows.Forms.Clipboard]::GetImage(); \
-                 if ($null -eq $img) {{ exit 1 }}; \
-                 $img.Save('{}', [System.Drawing.Imaging.ImageFormat]::Png)",
-                path.to_string_lossy().replace('\'', "''")
-            );
-            let Ok(out) = Command::new("powershell").args(["-NoProfile", "-Command", &ps]).output().await else {
-                return;
-            };
-            if !out.status.success() || !path.exists() {
-                return;
-            }
-        }
-        #[cfg(all(unix, not(target_os = "macos")))]
-        {
-            let Ok(types) = Command::new("wl-paste").arg("--list-types").output().await else {
-                return;
-            };
-            let list = String::from_utf8_lossy(&types.stdout);
-            if !list.lines().any(|l| l.trim() == "image/png") {
-                return;
-            }
-            let Ok(img) = Command::new("wl-paste").args(["--type", "image/png"]).output().await else {
-                return;
-            };
-            if !img.status.success() || img.stdout.is_empty() {
-                return;
-            }
-            if std::fs::write(&path, &img.stdout).is_err() {
-                return;
-            }
-        }
-
         let Some(att) = build_attachment_from_path(path.to_string_lossy().to_string()).await else {
             return;
         };
@@ -1937,56 +1786,24 @@ pub fn copy_image_file_to_clipboard(path: String) {
     });
 }
 
-/// 将 PNG 字节同步写入系统剪贴板（Linux Wayland / macOS / Windows 后台静默执行）。
+/// 将 PNG 字节同步写入 Wayland 剪贴板（后台静默执行）。
 pub fn copy_png_to_clipboard(png_bytes: Vec<u8>) {
     runtime().spawn(async move {
-        #[cfg(target_os = "macos")]
-        {
-            let tmp = attachments_dir().join("clip-out.png");
-            if std::fs::write(&tmp, &png_bytes).is_err() {
-                return;
-            }
-            let script = format!(
-                "set the clipboard to (read (POSIX file \"{}\") as «class PNGf»)",
-                tmp.to_string_lossy().replace('\"', "\\\"")
-            );
-            let _ = Command::new("osascript").args(["-e", &script]).output().await;
+        let Ok(mut child) = Command::new("wl-copy")
+            .args(["--type", "image/png"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        else {
             return;
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            use tokio::io::AsyncWriteExt;
+            let _ = stdin.write_all(&png_bytes).await;
+            let _ = stdin.shutdown().await;
         }
-        #[cfg(target_os = "windows")]
-        {
-            let tmp = attachments_dir().join("clip-out.png");
-            if std::fs::write(&tmp, &png_bytes).is_err() {
-                return;
-            }
-            let ps = format!(
-                "Add-Type -AssemblyName System.Windows.Forms; \
-                 $img = [System.Drawing.Image]::FromFile('{}'); \
-                 [System.Windows.Forms.Clipboard]::SetImage($img); \
-                 $img.Dispose()",
-                tmp.to_string_lossy().replace('\'', "''")
-            );
-            let _ = Command::new("powershell").args(["-NoProfile", "-Command", &ps]).output().await;
-            return;
-        }
-        #[cfg(all(unix, not(target_os = "macos")))]
-        {
-            let Ok(mut child) = Command::new("wl-copy")
-                .args(["--type", "image/png"])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-            else {
-                return;
-            };
-            if let Some(mut stdin) = child.stdin.take() {
-                use tokio::io::AsyncWriteExt;
-                let _ = stdin.write_all(&png_bytes).await;
-                let _ = stdin.shutdown().await;
-            }
-            let _ = child.wait().await;
-        }
+        let _ = child.wait().await;
     });
 }
 
@@ -2392,7 +2209,7 @@ pub fn parse_usage_snapshot_json(raw: &str, kind: AgentKind) -> Option<AgentUsag
             snap.segments = build_segments_from_stats(used, max_t, sp.get("transcriptStats"));
             snap.has_session_telemetry = used > 0 || snap.input_tokens > 0 || snap.output_tokens > 0;
         }
-        // 当 obsidian-prism 离线未返回 groups 时，自动用 omarchy/agy.json 补齐实时 5h/周额度与今日总量
+        // 当可选外部遥测源未返回 groups 时，尝试用本地配额缓存补齐实时 5h/周额度与今日总量
         if let Some(om) = root.get("omarchy").filter(|v| v.is_object()) {
             merge_omarchy_into_snapshot(&mut snap, om, kind);
         }

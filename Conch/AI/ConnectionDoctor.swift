@@ -151,7 +151,7 @@ enum ConnectionDoctor {
     /// without waiting for the read to wind down: on a link that stalled, Citadel's channel
     /// setup can ignore cancellation, which kept a task group (and its spinner) waiting forever.
     static func runData(client: SSHClient, command: String, timeout: TimeInterval, limit: Int) async throws -> (Data, Int) {
-        let once = OnceFlag()
+        let state = ResumeState()
         let work = Task { () throws -> (Data, Int) in
             var output = Data()
             var exitCode = 0
@@ -170,18 +170,20 @@ enum ConnectionDoctor {
         }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
+                guard state.install(continuation) else { return }
                 Task {
                     let result = await work.result
-                    if once.claim() { continuation.resume(with: result) }
+                    state.resume(with: result)
                 }
                 Task {
                     try? await Task.sleep(for: .seconds(timeout))
                     work.cancel()
-                    if once.claim() { continuation.resume(throwing: CancellationError()) }
+                    state.resume(with: .failure(CancellationError()))
                 }
             }
         } onCancel: {
             work.cancel()
+            state.cancel()
         }
     }
 
@@ -293,6 +295,41 @@ enum ConnectionDoctor {
             }
         }
         return "连接失败：\(error.localizedDescription)"
+    }
+
+    /// Resumes a continuation at most once from the work result, the timeout or
+    /// cancellation; cancellation may arrive before the continuation is installed.
+    private final class ResumeState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<(Data, Int), Error>?
+        private var finished = false
+
+        /// Installs the continuation; false means cancellation already won and it was resumed.
+        func install(_ continuation: CheckedContinuation<(Data, Int), Error>) -> Bool {
+            lock.lock()
+            if finished {
+                lock.unlock()
+                continuation.resume(throwing: CancellationError())
+                return false
+            }
+            self.continuation = continuation
+            lock.unlock()
+            return true
+        }
+
+        func resume(with result: Result<(Data, Int), Error>) {
+            lock.lock()
+            guard !finished else { lock.unlock(); return }
+            finished = true
+            let continuation = continuation
+            self.continuation = nil
+            lock.unlock()
+            continuation?.resume(with: result)
+        }
+
+        func cancel() {
+            resume(with: .failure(CancellationError()))
+        }
     }
 
     private final class OnceFlag: @unchecked Sendable {

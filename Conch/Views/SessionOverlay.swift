@@ -158,6 +158,7 @@ struct PasswordCard: View {
 
 struct HostKeyCard: View {
     let prompt: HostKeyPrompt
+    @State private var responded = false
 
     var body: some View {
         OverlayCard {
@@ -187,12 +188,21 @@ struct HostKeyCard: View {
             .padding(10)
             .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             HStack {
-                Button("取消", role: .cancel) { prompt.respond(false) }
-                    .keyboardShortcut(.cancelAction)
+                Button("取消", role: .cancel) {
+                    guard !responded else { return }
+                    responded = true
+                    prompt.respond(false)
+                }
+                .keyboardShortcut(.cancelAction)
+                .disabled(responded)
                 Spacer()
-                Button("信任并连接") { prompt.respond(true) }
-                    .keyboardShortcut(.defaultAction)
-                    .buttonStyle(.borderedProminent)
+                Button("信任并连接") {
+                    guard !responded else { return }
+                    responded = true
+                    prompt.respond(true)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(responded)
             }
         }
     }

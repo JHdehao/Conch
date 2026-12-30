@@ -14,23 +14,40 @@ final class SpeechInput {
     @ObservationIgnored private var request: SFSpeechAudioBufferRecognitionRequest?
     @ObservationIgnored private var task: SFSpeechRecognitionTask?
     @ObservationIgnored private var stopTimer: Task<Void, Never>?
+    @ObservationIgnored private var isStarting = false
+    @ObservationIgnored private var startGeneration = 0
+    @ObservationIgnored private var tapInstalled = false
 
     /// Starts dictation, or stops it if already running. `text` is what's in the
     /// field now; dictated words are appended to it and handed to `update` as they arrive.
     func toggle(appendingTo text: String, update: @escaping (String) -> Void) {
         if isRecording {
             stop()
-        } else {
-            Task { await start(appendingTo: text, update: update) }
+        } else if !isStarting {
+            isStarting = true
+            let generation = startGeneration
+            Task {
+                await start(appendingTo: text, update: update, generation: generation)
+                if startGeneration == generation { isStarting = false }
+            }
         }
     }
 
     func stop() {
+        startGeneration &+= 1
+        isStarting = false
+        cleanup()
+    }
+
+    /// Tears down whatever a started or partially started dictation set up.
+    private func cleanup() {
         stopTimer?.cancel()
         stopTimer = nil
-        guard isRecording else { return }
+        if tapInstalled {
+            engine.inputNode.removeTap(onBus: 0)
+            tapInstalled = false
+        }
         engine.stop()
-        engine.inputNode.removeTap(onBus: 0)
         request?.endAudio()
         task?.finish()
         request = nil
@@ -41,9 +58,11 @@ final class SpeechInput {
         #endif
     }
 
-    private func start(appendingTo base: String, update: @escaping (String) -> Void) async {
+    private func start(appendingTo base: String, update: @escaping (String) -> Void, generation: Int) async {
         error = nil
-        guard await Self.requestPermissions() else {
+        let allowed = await Self.requestPermissions()
+        guard startGeneration == generation else { return }
+        guard allowed else {
             error = String(localized: "需要麦克风和语音识别权限。请在系统设置里允许 Conch。")
             return
         }
@@ -75,6 +94,7 @@ final class SpeechInput {
             input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in
                 request.append(buffer)
             }
+            tapInstalled = true
             engine.prepare()
             try engine.start()
             isRecording = true
@@ -97,7 +117,7 @@ final class SpeechInput {
                 self?.stop()
             }
         } catch {
-            stop()
+            cleanup()
             self.error = String(localized: "无法开始录音：\(error.localizedDescription)")
         }
     }

@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 /// - `[[conch-image:/path/pic.png]]` or Markdown `![alt](/path/pic.png)` / `![alt](file:///path/pic.png)` → image card
 /// - `[[conch-3d:/path/model.glb]]` or `[[conch-sculta:/path/part.sculta]]` (legacy `conch-forma`) → interactive inline 3D card
 /// - `[[conch-html:/path/page.html]]` → interactive inline HTML card (SFTP on demand, fullscreen interactive)
+/// - `[[conch-doc:/path/report.pdf]]` / `[[conch-file:/path/deck.pptx]]` → inline document card (QuickLook thumbnail, tap for fullscreen preview)
 /// Each card stays inline where it was written; files remain on the computer and are
 /// downloaded on demand over SFTP (and cached locally).
 enum AgentMedia {
@@ -17,6 +18,7 @@ enum AgentMedia {
         case image(Attachment)
         case model3D(Attachment)
         case html(Attachment)
+        case document(Attachment)
     }
 
     private static let imageExtensions: Set<String> = [
@@ -27,9 +29,9 @@ enum AgentMedia {
         "mp3", "m4a", "aac", "wav", "aiff", "aif", "flac", "ogg", "opus", "caf"
     ]
 
-    // Matches `[[conch-video:...]]`, `[[conch-audio:...]]`, `[[conch-image:...]]`, `[[conch-3d:...]]`, `[[conch-sculta:...]]` (legacy `conch-forma`), `[[conch-html:...]]`,
+    // Matches `[[conch-video:...]]`, `[[conch-audio:...]]`, `[[conch-image:...]]`, `[[conch-3d:...]]`, `[[conch-sculta:...]]` (legacy `conch-forma`), `[[conch-html:...]]`, `[[conch-doc:...]]` / `[[conch-file:...]]`,
     // or Markdown local images `![...](/...)` / `![...](file:///...)`.
-    private static let marker = #/\[\[conch-(video|audio|image|3d|sculta|forma|html):([^\]]+)\]\]|!\[[^\]]*\]\(((?:file://)?/[^)\n]+)\)/#
+    private static let marker = #/\[\[conch-(video|audio|image|3d|sculta|forma|html|doc|file):([^\]]+)\]\]|!\[[^\]]*\]\(((?:file://)?/[^)\n]+)\)/#
 
     static func segments(_ text: String) -> [Segment] {
         let excluded = codeRanges(in: text)
@@ -45,7 +47,7 @@ enum AgentMedia {
             }
             if let kind = match.1, let rawPath = match.2 {
                 let path = normalizeLocalPath(String(rawPath))
-                if !path.isEmpty {
+                if isValidRemotePath(path) {
                     if kind == "video" {
                         result.append(.video(videoAttachment(for: path)))
                     } else if kind == "audio" {
@@ -54,6 +56,8 @@ enum AgentMedia {
                         result.append(.model3D(model3DAttachment(for: path)))
                     } else if kind == "html" {
                         result.append(.html(htmlAttachment(for: path)))
+                    } else if kind == "doc" || kind == "file" {
+                        result.append(.document(documentAttachment(for: path)))
                     } else if let img = imageAttachment(for: path, allowUnknownExtension: true) {
                         result.append(.image(img))
                     }
@@ -190,6 +194,15 @@ enum AgentMedia {
         return path
     }
 
+    /// 合法远端路径：绝对路径、无控制字符、无 `..` 路径段。
+    static func isValidRemotePath(_ path: String) -> Bool {
+        guard path.hasPrefix("/") else { return false }
+        for scalar in path.unicodeScalars where scalar.value < 0x20 || scalar.value == 0x7F {
+            return false
+        }
+        return !path.split(separator: "/", omittingEmptySubsequences: false).contains("..")
+    }
+
     static func isImagePath(_ path: String) -> Bool {
         let ext = (path as NSString).pathExtension.lowercased()
         return imageExtensions.contains(ext)
@@ -197,7 +210,7 @@ enum AgentMedia {
 
     static func imageAttachment(for rawPath: String, allowUnknownExtension: Bool = false) -> Attachment? {
         let path = normalizeLocalPath(rawPath)
-        guard path.hasPrefix("/") else { return nil }
+        guard isValidRemotePath(path) else { return nil }
         let ext = (path as NSString).pathExtension.lowercased()
         let isImg = imageExtensions.contains(ext)
         guard isImg || allowUnknownExtension else { return nil }
@@ -231,6 +244,24 @@ enum AgentMedia {
     private static func htmlAttachment(for path: String) -> Attachment {
         let name = (path as NSString).lastPathComponent
         return Attachment(id: stableUUID(for: path), name: name.isEmpty ? "page.html" : name, typeIdentifier: UTType.html.identifier, byteCount: 0, remotePath: path)
+    }
+
+    /// 常见文档扩展名到 UTType 的显式映射（保证 `mediaType` 识别出正确 MIME；未知扩展名回退 `application/octet-stream`）。
+    private static let documentUTTypes: [String: UTType] = [
+        "pdf": .pdf,
+        "doc": UTType("com.microsoft.word.doc") ?? .data,
+        "docx": UTType("org.openxmlformats.wordprocessingml.document") ?? UTType(filenameExtension: "docx") ?? .data,
+        "ppt": UTType("com.microsoft.powerpoint.ppt") ?? .data,
+        "pptx": UTType("org.openxmlformats.presentationml.presentation") ?? UTType(filenameExtension: "pptx") ?? .data,
+        "xls": UTType("com.microsoft.excel.xls") ?? .data,
+        "xlsx": UTType("org.openxmlformats.spreadsheetml.sheet") ?? UTType(filenameExtension: "xlsx") ?? .data
+    ]
+
+    private static func documentAttachment(for path: String) -> Attachment {
+        let name = (path as NSString).lastPathComponent
+        let ext = (name as NSString).pathExtension.lowercased()
+        let type = documentUTTypes[ext] ?? UTType(filenameExtension: ext) ?? .data
+        return Attachment(id: stableUUID(for: path), name: name.isEmpty ? "document.pdf" : name, typeIdentifier: type.identifier, byteCount: 0, remotePath: path)
     }
 
     /// Deterministic UUID from remote path so SwiftUI streaming updates don't recreate tiles and re-download.

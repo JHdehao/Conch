@@ -16,6 +16,21 @@ struct HostKeyPrompt: Identifiable {
     let respond: (Bool) -> Void
 }
 
+/// Ensures a host-key confirmation continuation is resumed exactly once, even when
+/// both the user and a connection teardown answer the same prompt.
+private final class PromptAnswer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var answered = false
+
+    func claim() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !answered else { return false }
+        answered = true
+        return true
+    }
+}
+
 /// One live terminal: owns the SwiftTerm view (so scrollback survives tab switches)
 /// and the transport feeding it.
 @MainActor
@@ -136,11 +151,13 @@ final class TerminalSession: NSObject, Identifiable {
             await withCheckedContinuation { continuation in
                 DispatchQueue.main.async {
                     guard let self else { return continuation.resume(returning: false) }
+                    let answer = PromptAnswer()
                     self.hostKeyPrompt = HostKeyPrompt(
                         hostname: self.target.hostname,
                         fingerprint: fingerprint,
                         keyType: keyType
                     ) { [weak self] accepted in
+                        guard answer.claim() else { return }
                         self?.hostKeyPrompt = nil
                         continuation.resume(returning: accepted)
                     }
@@ -156,6 +173,13 @@ final class TerminalSession: NSObject, Identifiable {
         case .ssh, .vnc: SSHTransport(target: target, password: password, prompts: prompts)
         case .mosh: MoshTransport(target: target, password: password, prompts: prompts)
         }
+        runTask?.cancel()
+        runTask = nil
+        if let prompt = hostKeyPrompt {
+            hostKeyPrompt = nil
+            prompt.respond(false)
+        }
+        self.transport?.close()
         self.transport = transport
         if case .reconnecting = state {} else { state = .connecting }
 
@@ -176,7 +200,8 @@ final class TerminalSession: NSObject, Identifiable {
             } catch TransportError.connectionLost {
                 self?.finish(transport, lost: true)
             } catch {
-                self?.finish(transport, with: .failed(Self.describe(error)))
+                self?.finish(transport, with: .failed(Self.describe(error)),
+                             unrecoverable: Self.isUnrecoverable(error))
             }
         }
     }
@@ -192,12 +217,26 @@ final class TerminalSession: NSObject, Identifiable {
     func disconnect() {
         userDisconnected = true
         reconnectTask?.cancel()
-        transport?.close()
+        reconnectTask = nil
+        if let prompt = hostKeyPrompt {
+            hostKeyPrompt = nil
+            prompt.respond(false)
+        }
+        let old = transport
+        transport = nil
         runTask?.cancel()
-        if case .reconnecting = state {
+        runTask = nil
+        old?.close()
+        if state.isActive {
             state = .closed
             statusMessage = nil
         }
+    }
+
+    deinit {
+        runTask?.cancel()
+        reconnectTask?.cancel()
+        transport?.close()
     }
 
     /// Types text into the remote shell as if the user had.
@@ -338,10 +377,11 @@ final class TerminalSession: NSObject, Identifiable {
     }
     #endif
 
-    private func finish(_ finished: TerminalTransport, with newState: State = .closed, lost: Bool = false) {
-        // Ignore late completions from a transport we've already replaced.
-        guard finished === transport else { return }
+    private func finish(_ finished: TerminalTransport, with newState: State = .closed,
+                        lost: Bool = false, unrecoverable: Bool = false) {
         DispatchQueue.main.async { [self] in
+            // Ignore late completions from a transport we've already replaced.
+            guard finished === transport else { return }
             transport = nil
             if lost, !userDisconnected, hasConnected {
                 scheduleReconnect()
@@ -350,10 +390,14 @@ final class TerminalSession: NSObject, Identifiable {
             var newState = newState
             if lost { newState = .failed(TransportError.connectionLost.localizedDescription) }
             if case .failed(let message) = newState {
-                if hostKeyPrompt != nil { hostKeyPrompt = nil }
+                if let prompt = hostKeyPrompt {
+                    hostKeyPrompt = nil
+                    prompt.respond(false)
+                }
                 lastError = message
-                // A retry that fails for a transient reason keeps retrying.
-                if case .reconnecting = state, !userDisconnected {
+                // A retry that fails for a transient reason keeps retrying; a definite
+                // refusal (credentials, host key, unsupported protocol) never will.
+                if case .reconnecting = state, !userDisconnected, !unrecoverable {
                     scheduleReconnect()
                     return
                 }
@@ -377,6 +421,15 @@ final class TerminalSession: NSObject, Identifiable {
             guard !Task.isCancelled, let self, case .reconnecting = self.state else { return }
             self.statusMessage = String(localized: "正在第 \(attempt) 次重连…")
             self.startConnection(password: nil)
+        }
+    }
+
+    static func isUnrecoverable(_ error: Error) -> Bool {
+        guard let error = error as? TransportError else { return false }
+        switch error {
+        case .connectionLost: return false
+        case .authenticationFailed, .hostKeyRejected, .hostKeyMismatch, .missingPassword, .unsupported, .screenOnly:
+            return true
         }
     }
 

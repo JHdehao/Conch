@@ -89,17 +89,34 @@ fn extract_decision_options(container: Option<&Value>, fallback_approve_deny: bo
                     let reply = str_field(item, &["optionId", "value", "id", "label"]).unwrap_or(lbl);
                     let kind = str_field(item, &["kind"]).unwrap_or("");
                     let lower = lbl.to_ascii_lowercase();
-                    if kind.starts_with("allow") || lower.contains("allow") || lower.contains("approve") || lower.contains("允许") {
-                        out.push(DecisionOption {
-                            label: lbl.to_string(),
-                            reply: reply.to_string(),
-                            kind: crate::model::DecisionOptionKind::Approve,
-                        });
-                    } else if kind.starts_with("reject") || lower.contains("deny") || lower.contains("reject") || lower.contains("拒绝") {
+                    // 必须先判拒绝（Disallow / Don't allow / Disapprove / 不允许），防止被后面的 allow/允许 子串误判。
+                    if kind.starts_with("reject")
+                        || kind.starts_with("deny")
+                        || lower.contains("disallow")
+                        || lower.contains("disapprove")
+                        || lower.contains("don't allow")
+                        || lower.contains("do not allow")
+                        || lower.contains("deny")
+                        || lower.contains("reject")
+                        || lower.contains("不允许")
+                        || lower.contains("不同意")
+                        || lower.contains("拒绝")
+                    {
                         out.push(DecisionOption {
                             label: lbl.to_string(),
                             reply: reply.to_string(),
                             kind: crate::model::DecisionOptionKind::Deny,
+                        });
+                    } else if kind.starts_with("allow")
+                        || lower.contains("allow")
+                        || lower.contains("approve")
+                        || lower.contains("允许")
+                        || lower.contains("同意")
+                    {
+                        out.push(DecisionOption {
+                            label: lbl.to_string(),
+                            reply: reply.to_string(),
+                            kind: crate::model::DecisionOptionKind::Approve,
                         });
                     } else {
                         out.push(DecisionOption::choice(lbl, reply));
@@ -555,5 +572,19 @@ mod tests {
 
         let d = parse_line(AgentKind::Dsh, "hello dsh");
         assert_eq!(d, vec![ParsedEvent::TextDelta("hello dsh\n".into())]);
+    }
+
+    #[test]
+    fn decision_options_classify_disallow_as_deny_not_approve() {
+        let evs = parse_line(
+            AgentKind::Agy,
+            r#"{"id":"req-9","method":"session/request_permission","params":{"toolCall":{"title":"Run rm"},"options":[{"optionId":"opt-no","name":"Disallow"},{"optionId":"opt-cn","name":"不允许"},{"optionId":"opt-yes","name":"Allow once"}]}}"#,
+        );
+        let Some(ParsedEvent::Decision { options, .. }) = evs.first() else {
+            panic!("expected Decision event: {evs:?}");
+        };
+        assert_eq!(options[0].kind, crate::model::DecisionOptionKind::Deny);
+        assert_eq!(options[1].kind, crate::model::DecisionOptionKind::Deny);
+        assert_eq!(options[2].kind, crate::model::DecisionOptionKind::Approve);
     }
 }

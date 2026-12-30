@@ -67,15 +67,12 @@ final class AgentToolbox {
     /// Files on this device come first: the model reaches for what's listed first.
     static let specs: [ToolSpec] = askSpecs + connectionSpecs + LinuxToolbox.specs + DeviceToolbox.specs + documentSpecs + editSpecs + manageSpecs + fileSpecs + ScriptToolbox.specs + WebToolbox.specs + TailscaleToolbox.specs + BrowserToolbox.specs + phoneSpecs + scultaSpecs
 
-    /// Operating the phone itself only means something on an iPhone with ConchWDA bundled.
-    #if os(iOS) && canImport(ConchWDA)
+    /// Operating the phone itself only means something on an iPhone.
+    #if os(iOS)
     private static let phoneSpecs = PhoneToolbox.specs
-    #else
-    private static let phoneSpecs: [ToolSpec] = []
-    #endif
-    #if os(iOS) && CONCH_SCULTA
     private static let scultaSpecs = ScultaToolbox.specs
     #else
+    private static let phoneSpecs: [ToolSpec] = []
     private static let scultaSpecs: [ToolSpec] = []
     #endif
 
@@ -649,6 +646,7 @@ final class AgentToolbox {
             return String(localized: "\(host.displayName) 远程桌面：\(describeRemoteDesktop(cfg, host: host))")
 
         case "set":
+            let hadConfig = store.config(for: host.id) != nil
             var cfg = store.config(for: host.id) ?? TailRemoteConfig()
             var touched = false
             if let lan = input["lan_url"]?.string {
@@ -682,6 +680,10 @@ final class AgentToolbox {
             }
             store.set(cfg.isConfigured ? cfg : nil, for: host.id)
             guard cfg.isConfigured else {
+                // 没设出任何可用地址/端口时 store 会丢弃配置；原来就没有配置时别说成"已清空"。
+                if !hadConfig {
+                    return String(localized: "配置不完整，未保存 \(host.displayName) 的远程桌面：至少需要 lan_url / tailscale_url 或 vnc_port 之一。")
+                }
                 return String(localized: "已清空 \(host.displayName) 的远程桌面配置。")
             }
             return String(localized: "已保存 \(host.displayName) 的远程桌面配置：\(describeRemoteDesktop(cfg, host: host))")
@@ -695,9 +697,10 @@ final class AgentToolbox {
                 return String(localized: "在 \(host.displayName) 上未检测到运行中的 tailremote 服务，原配置保持不变。")
             }
             var merged = store.config(for: host.id) ?? TailRemoteConfig()
-            merged.lanURL = detected.lanURL
-            merged.tailscaleURL = detected.tailscaleURL
-            merged.token = detected.token
+            // 探测不到的字段会返回空串：只覆盖真正探到的值，别把用户手工填的地址/Token 抹掉。
+            if !detected.lanURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { merged.lanURL = detected.lanURL }
+            if !detected.tailscaleURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { merged.tailscaleURL = detected.tailscaleURL }
+            if !detected.token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { merged.token = detected.token }
             store.set(merged, for: host.id)
             return String(localized: "已探测并保存 \(host.displayName) 的远程桌面：\(describeRemoteDesktop(merged, host: host))")
 
@@ -712,7 +715,10 @@ final class AgentToolbox {
                 openTailRemote(TailRemoteTarget(hostName: host.displayName, config: cfg))
                 return String(localized: "已打开 \(host.displayName) 的 TailRemote 远程桌面（\(describeRemoteDesktop(cfg, host: host))）。")
                 #else
-                return String(localized: "当前平台暂不支持从助手直接弹出全屏 TailRemote，请在主界面电脑列表中打开 \(host.displayName) 的远程桌面。")
+                // 非 iOS 弹不出全屏 TailRemote：显式要 tailremote 才报不支持，auto 继续落到 VNC 兜底。
+                if mode == "tailremote" {
+                    return String(localized: "当前平台暂不支持从助手直接弹出全屏 TailRemote，请在主界面电脑列表中打开 \(host.displayName) 的远程桌面。")
+                }
                 #endif
             }
             if mode == "vnc" || mode == "auto" {
@@ -725,6 +731,11 @@ final class AgentToolbox {
                     openHost(host)
                     return String(localized: "已打开 \(host.displayName) 的 VNC 远程桌面。")
                 }
+                #if !os(iOS)
+                if mode == "auto", cfg?.hasTailRemote == true {
+                    return String(localized: "当前平台暂不支持从助手直接弹出全屏 TailRemote，且 \(host.displayName) 未配置备用 VNC，请在主界面电脑列表中打开。")
+                }
+                #endif
                 throw ToolError("\(host.displayName) 尚未配置远程桌面（TailRemote 或备用 VNC）")
             }
             throw ToolError("mode 只能是 auto、tailremote 或 vnc")

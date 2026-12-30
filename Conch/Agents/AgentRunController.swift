@@ -1,5 +1,13 @@
 import Foundation
 
+/// `QueuedFollowUp` and `conflictPendingPrompt` only carry text/attachments, so keep
+/// a queued `/review` or `/compact` action here until the turn it belongs to starts.
+@MainActor
+private enum PendingFollowUpActions {
+    static var queued: [UUID: CodexAppServerSession.Input.Action] = [:]
+    static var conflict: [UUID: CodexAppServerSession.Input.Action] = [:]
+}
+
 extension AgentConversation {
     // MARK: Run loop & SSH reattach state machine
 
@@ -8,7 +16,12 @@ extension AgentConversation {
         if windingDown || runTask != nil {
             // The last turn's process is still up: queue and start once it has exited
             // so the same session never spawns two overlapping processes.
-            queuedFollowUps.append(QueuedFollowUp(text: prompt, attachments: attachments))
+            let followUp = QueuedFollowUp(text: prompt, attachments: attachments)
+            if case .message = action {
+            } else {
+                PendingFollowUpActions.queued[followUp.id] = action
+            }
+            queuedFollowUps.append(followUp)
             isRunning = true
             finishWindDown()
             return
@@ -16,6 +29,7 @@ extension AgentConversation {
         conflictMessage = nil
         conflictPendingPrompt = nil
         conflictPendingAttachments = []
+        PendingFollowUpActions.conflict[self.id] = nil
         isRunning = true
         #if os(iOS)
         // Start location keep-alive immediately while still in the foreground (don't wait for the 5 s timer).
@@ -255,6 +269,10 @@ extension AgentConversation {
                 conflictMessage = conflict
                 conflictPendingPrompt = prompt
                 conflictPendingAttachments = attachments
+                if case .message = action {
+                } else {
+                    PendingFollowUpActions.conflict[self.id] = action
+                }
                 windingDown = false
                 decisions = []
                 resetInput()
@@ -320,6 +338,7 @@ extension AgentConversation {
                 if followUpInterrupt || (!stoppedByUser && failure == nil) {
                     let queued = queuedFollowUps
                     queuedFollowUps = []
+                    let queuedActions = queued.map { PendingFollowUpActions.queued.removeValue(forKey: $0.id) ?? .message }
                     let combinedText = queued.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n")
                     let combinedAttachments = queued.flatMap(\.attachments)
                     if !combinedAttachments.isEmpty {
@@ -328,7 +347,18 @@ extension AgentConversation {
                     if !combinedText.isEmpty {
                         items.append(AgentItem(id: UUID().uuidString, kind: .user(combinedText)))
                     }
-                    start(combinedText, attachments: combinedAttachments)
+                    let nextAction: CodexAppServerSession.Input.Action
+                    if queued.count == 1 {
+                        nextAction = queuedActions[0]
+                    } else if let nonMessage = queuedActions.first(where: {
+                        if case .message = $0 { return false }
+                        return true
+                    }) {
+                        nextAction = nonMessage
+                    } else {
+                        nextAction = .message
+                    }
+                    start(combinedText, attachments: combinedAttachments, action: nextAction)
                 } else {
                     notice(String(localized: "排队的消息保留在输入框上方，可点按编辑或重发。"))
                 }
@@ -417,22 +447,16 @@ extension AgentConversation {
             let isTurnSummary = turn.totalInputTokens > 0 || turn.outputTokens > 0
             if kind == .freehand, isTurnSummary {
                 // Freehand's `result.usage` reports cumulative totals for the whole session.
-                // Derive per-run deltas for live cache hit rate & real generation TPS, and store
+                // Derive the per-run output delta for real generation TPS, and store
                 // the true cumulative totals without double-counting across `--resume` runs.
                 let prevInput = merged.totalInputTokens
                 let prevCached = merged.cacheReadTokens
                 let prevOutput = merged.outputTokens
-                let deltaInput = turn.totalInputTokens >= prevInput ? (turn.totalInputTokens - prevInput) : turn.totalInputTokens
-                let deltaCached = turn.cacheReadTokens >= prevCached ? (turn.cacheReadTokens - prevCached) : turn.cacheReadTokens
                 let deltaOutput = turn.outputTokens >= prevOutput ? (turn.outputTokens - prevOutput) : turn.outputTokens
 
                 merged.totalInputTokens = max(prevInput, turn.totalInputTokens)
                 merged.cacheReadTokens = max(prevCached, turn.cacheReadTokens)
                 merged.outputTokens = max(prevOutput, turn.outputTokens)
-                if deltaInput > 0 {
-                    merged.latestInputTokens = deltaInput
-                    merged.latestCacheReadTokens = min(deltaCached, deltaInput)
-                }
                 if let gen = turn.generationSeconds, gen >= 0.15, deltaOutput > 0 {
                     merged.tps = Double(deltaOutput) / gen
                 } else if let tps = turn.tps, tps > 0 {
@@ -450,10 +474,6 @@ extension AgentConversation {
                     if let finalTps = merged.tps, finalTps > 0 {
                         tpsSum += finalTps
                         tpsSamples += 1
-                    }
-                    if turn.totalInputTokens > 0 {
-                        merged.latestInputTokens = turn.totalInputTokens
-                        merged.latestCacheReadTokens = min(turn.cacheReadTokens, turn.totalInputTokens)
                     }
                 }
                 merged.cacheReadTokens += turn.cacheReadTokens
@@ -691,9 +711,11 @@ extension AgentConversation {
     func forceTakeoverAndSend() {
         guard let prompt = conflictPendingPrompt else {
             conflictMessage = nil
+            PendingFollowUpActions.conflict[self.id] = nil
             return
         }
         let pendingAttachments = conflictPendingAttachments
+        let pendingAction = PendingFollowUpActions.conflict.removeValue(forKey: self.id) ?? .message
         conflictMessage = nil
         conflictPendingPrompt = nil
         conflictPendingAttachments = []
@@ -703,7 +725,7 @@ extension AgentConversation {
         if !prompt.isEmpty {
             items.append(AgentItem(id: UUID().uuidString, kind: .user(prompt)))
         }
-        start(prompt, attachments: pendingAttachments, forceTakeover: true)
+        start(prompt, attachments: pendingAttachments, action: pendingAction, forceTakeover: true)
     }
 
     func dismissConflict() {
@@ -716,6 +738,7 @@ extension AgentConversation {
         conflictMessage = nil
         conflictPendingPrompt = nil
         conflictPendingAttachments = []
+        PendingFollowUpActions.conflict[self.id] = nil
     }
 
     /// 聊天页可见期间的长连接实时同步循环：监听远端会话文件（AGY transcript.jsonl / Freehand transcript.json 等），

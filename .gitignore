@@ -20,3 +20,5 @@ desktop/target/
 .spannercg/
 spannercg.json
 .claude/
+.show-your-work/
+desktop/.show-your-work/

@@ -106,10 +106,14 @@ final class ShareService {
 
     // MARK: - Trust
 
+    /// Authenticated trust check: requires both the device ID and its identity key.
+    /// Use this for every security-sensitive decision.
     func isTrusted(_ hello: ShareHello) -> Bool {
         trusted.contains { $0.id == hello.deviceID && $0.identityKey == hello.identityKey }
     }
 
+    /// UI-only hint based on device ID alone (Nearby `Peer.id` comes from unauthenticated
+    /// Bonjour TXT records). Never use this to authorize a transfer or skip verification.
     func isTrusted(_ peer: Peer) -> Bool {
         trusted.contains { $0.id == peer.id }
     }
@@ -265,6 +269,7 @@ final class OutgoingShare {
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var confirmation: CheckedContinuation<Void, Error>?
     @ObservationIgnored private var declined = false
+    @ObservationIgnored private var cancelled = false
 
     init(peer: ShareService.Peer, payload: SharePayload) {
         self.peer = peer
@@ -284,9 +289,14 @@ final class OutgoingShare {
     }
 
     func cancel() {
+        cancelled = true
         task?.cancel()
         channel?.cancel()
-        confirmation?.resume(throwing: ShareError.cancelled)
+        resumeConfirmation(throwing: ShareError.cancelled)
+    }
+
+    private func resumeConfirmation(throwing error: Error) {
+        confirmation?.resume(throwing: error)
         confirmation = nil
     }
 
@@ -296,7 +306,9 @@ final class OutgoingShare {
         self.channel = channel
         defer { channel.cancel() }
         do {
+            guard !cancelled, !Task.isCancelled else { throw ShareError.cancelled }
             try await channel.start()
+            guard !cancelled, !Task.isCancelled else { throw ShareError.cancelled }
             let ephemeral = Curve25519.KeyAgreement.PrivateKey()
             let hello = try JSONEncoder().encode(ShareHello(
                 deviceID: ShareIdentity.deviceID, name: ShareIdentity.name, platform: .current,
@@ -317,14 +329,36 @@ final class OutgoingShare {
             if !(alreadyTrusted && trustsUs) {
                 code = session.code
                 phase = .verifying
-                // The other side may say no before this side confirms.
+                // The other side may say no, or the link may drop, before this side confirms.
                 Task { [weak self] in
-                    guard case .decline = try? await reply.value, let self else { return }
-                    self.declined = true
-                    self.confirmation?.resume(throwing: ShareError.cancelled)
-                    self.confirmation = nil
+                    do {
+                        let message = try await reply.value
+                        guard let self else { return }
+                        switch message {
+                        case .accept: break
+                        case .decline:
+                            self.declined = true
+                            self.resumeConfirmation(throwing: ShareError.cancelled)
+                        default:
+                            self.resumeConfirmation(throwing: ShareError.protocolViolation)
+                        }
+                    } catch {
+                        self?.resumeConfirmation(throwing: error)
+                    }
                 }
-                try await withCheckedThrowingContinuation { confirmation = $0 }
+                try await withTaskCancellationHandler {
+                    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                        if cancelled {
+                            continuation.resume(throwing: ShareError.cancelled)
+                        } else {
+                            confirmation = continuation
+                        }
+                    }
+                } onCancel: { [weak self] in
+                    Task { @MainActor [weak self] in
+                        self?.resumeConfirmation(throwing: ShareError.cancelled)
+                    }
+                }
             }
 
             phase = .waitingForPeer

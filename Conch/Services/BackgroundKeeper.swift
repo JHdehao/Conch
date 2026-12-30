@@ -59,7 +59,9 @@ final class BackgroundKeeper: NSObject, @preconcurrency CLLocationManagerDelegat
     private(set) var records: [ConnectionRecord] = []
 
     @ObservationIgnored private let manager = CLLocationManager()
-    @ObservationIgnored private var activeChecks: [() -> Bool] = []
+    /// Sources keyed by caller (file + line by default), so registering again from the
+    /// same place (SwiftUI `onAppear` can fire more than once) replaces the old check.
+    @ObservationIgnored private var activeChecks: [String: () -> Bool] = [:]
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var backgroundSince: Date?
     /// Set when the background time ran out, so it doesn't restart until the app is opened.
@@ -101,8 +103,19 @@ final class BackgroundKeeper: NSObject, @preconcurrency CLLocationManagerDelegat
     }
 
     /// Adds a source of "is anything connected?" (each window's workspace registers one).
-    func register(_ check: @escaping () -> Bool) {
-        activeChecks.append(check)
+    /// Returns a handle for `unregister`; calling again with the same `key` (or from the
+    /// same source location) replaces the previous check instead of leaking it.
+    @discardableResult
+    func register(key: String? = nil, file: String = #fileID, line: Int = #line,
+                  _ check: @escaping () -> Bool) -> String {
+        let id = key ?? "\(file):\(line)"
+        activeChecks[id] = check
+        evaluate()
+        return id
+    }
+
+    func unregister(_ id: String) {
+        guard activeChecks.removeValue(forKey: id) != nil else { return }
         evaluate()
     }
 
@@ -124,14 +137,16 @@ final class BackgroundKeeper: NSObject, @preconcurrency CLLocationManagerDelegat
     }
 
     private var hasActiveConnections: Bool {
-        activeChecks.contains { $0() } || AgentHub.shared.hasActiveConnections
+        activeChecks.values.contains { $0() } || AgentHub.shared.hasActiveConnections
     }
 
     /// Re-checks at once (the timer also does every 5 s), so work started just before
     /// leaving the app is covered: location updates can only start in the foreground.
     func evaluate() {
         let minutes = BackgroundKeepSettings.minutes
-        if let since = backgroundSince, minutes > 0, isActive,
+        // Expire based on time in the background alone: even with no active connection
+        // right now, a connection that starts later must not revive the expired limit.
+        if let since = backgroundSince, minutes > 0, !expired,
            Date.now.timeIntervalSince(since) >= TimeInterval(minutes * 60) {
             expired = true
             notifyExpired(minutes: minutes)

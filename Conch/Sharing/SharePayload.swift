@@ -75,6 +75,15 @@ struct SharePayload: Codable, Sendable {
         var authKey: String?
     }
 
+    /// Whether the payload holds secrets that must never be written unencrypted.
+    var needsPassword: Bool {
+        hosts.contains { $0.password?.isEmpty == false }
+            || keys.contains { $0.privateKey != nil || $0.passphrase?.isEmpty == false }
+            || ai?.apiKeys.values.contains(where: { !$0.isEmpty }) == true
+            || ai?.profiles?.contains(where: { $0.apiKey?.isEmpty == false }) == true
+            || tailscale?.authKey?.isEmpty == false
+    }
+
     var manifest: ShareManifest {
         ShareManifest(
             hosts: hosts.count,
@@ -156,12 +165,12 @@ struct SharePayload: Codable, Sendable {
         var keyMap: [UUID: UUID] = [:]
         for record in keys {
             let key: SSHKey
-            if let match = localKeys.first(where: { $0.id == record.id })
+            if let match = localKeys.first(where: { $0.id == record.id && Self.samePublicKey($0.publicKey, record.publicKey) })
                 ?? localKeys.first(where: { Self.samePublicKey($0.publicKey, record.publicKey) }) {
                 key = match
             } else {
                 key = SSHKey(name: record.name, keyType: record.keyType, publicKey: record.publicKey)
-                key.id = record.id
+                if !localKeys.contains(where: { $0.id == record.id }) { key.id = record.id }
                 key.createdAt = record.createdAt
                 context.insert(key)
                 localKeys.append(key)
@@ -362,11 +371,13 @@ struct ConchFile: Codable {
     enum FileError: LocalizedError {
         case notConch
         case wrongPassword
+        case passwordRequired
 
         var errorDescription: String? {
             switch self {
             case .notConch: String(localized: "这不是 Conch 导出的文件。")
             case .wrongPassword: String(localized: "密码不对，无法打开这个文件。")
+            case .passwordRequired: String(localized: "文件包含私密凭据，必须设置加密密码后才能导出。")
             }
         }
     }
@@ -380,10 +391,11 @@ struct ConchFile: Codable {
         if let password, !password.isEmpty {
             let salt = Data((0..<16).map { _ in UInt8.random(in: 0...255) })
             let iterations = 600_000
-            let key = deriveKey(password: password, salt: salt, iterations: iterations)
+            let key = try deriveKey(password: password, salt: salt, iterations: iterations)
             let box = try ChaChaPoly.seal(JSONEncoder().encode(payload), using: key).combined
             file.sealed = Sealed(iterations: iterations, salt: salt, box: box)
         } else {
+            guard !payload.needsPassword else { throw FileError.passwordRequired }
             file.payload = payload
         }
         let encoder = JSONEncoder()
@@ -393,29 +405,37 @@ struct ConchFile: Codable {
 
     static func read(_ data: Data) throws -> ConchFile {
         guard let file = try? JSONDecoder().decode(ConchFile.self, from: data), file.format == "conch-share",
-              file.payload != nil || file.sealed != nil
+              (file.payload != nil) != (file.sealed != nil)
         else { throw FileError.notConch }
         return file
     }
 
     func open(password: String?) throws -> SharePayload {
-        if let payload { return payload }
-        guard let sealed, let password else { throw FileError.wrongPassword }
-        let key = Self.deriveKey(password: password, salt: sealed.salt, iterations: sealed.iterations)
-        guard let box = try? ChaChaPoly.SealedBox(combined: sealed.box),
-              let json = try? ChaChaPoly.open(box, using: key)
-        else { throw FileError.wrongPassword }
-        return try JSONDecoder().decode(SharePayload.self, from: json)
+        if let sealed {
+            guard payload == nil else { throw FileError.notConch }
+            guard let password else { throw FileError.wrongPassword }
+            let key = try Self.deriveKey(password: password, salt: sealed.salt, iterations: sealed.iterations)
+            guard let box = try? ChaChaPoly.SealedBox(combined: sealed.box),
+                  let json = try? ChaChaPoly.open(box, using: key)
+            else { throw FileError.wrongPassword }
+            return try JSONDecoder().decode(SharePayload.self, from: json)
+        }
+        guard let payload else { throw FileError.notConch }
+        return payload
     }
 
-    private static func deriveKey(password: String, salt: Data, iterations: Int) -> SymmetricKey {
-        var derived = [UInt8](repeating: 0, count: 32)
+    private static func deriveKey(password: String, salt: Data, iterations: Int) throws -> SymmetricKey {
         let passwordBytes = Array(password.utf8)
-        salt.withUnsafeBytes { saltBytes in
-            _ = CCKeyDerivationPBKDF(CCPBKDFAlgorithm(kCCPBKDF2), passwordBytes.map { Int8(bitPattern: $0) }, passwordBytes.count,
-                                     saltBytes.bindMemory(to: UInt8.self).baseAddress, salt.count,
-                                     CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256), UInt32(iterations), &derived, derived.count)
+        guard !passwordBytes.isEmpty, !salt.isEmpty, (10_000...5_000_000).contains(iterations) else {
+            throw FileError.wrongPassword
         }
+        var derived = [UInt8](repeating: 0, count: 32)
+        let status = salt.withUnsafeBytes { saltBytes -> Int32 in
+            CCKeyDerivationPBKDF(CCPBKDFAlgorithm(kCCPBKDF2), passwordBytes.map { Int8(bitPattern: $0) }, passwordBytes.count,
+                                 saltBytes.bindMemory(to: UInt8.self).baseAddress, salt.count,
+                                 CCPseudoRandomAlgorithm(kCCPRFHmacAlgSHA256), UInt32(iterations), &derived, derived.count)
+        }
+        guard status == CCCryptorStatus(kCCSuccess) else { throw FileError.wrongPassword }
         return SymmetricKey(data: derived)
     }
 }

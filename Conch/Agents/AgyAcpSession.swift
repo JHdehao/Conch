@@ -265,7 +265,7 @@ final class AgyAcpSession {
         let outcome: JSONValue
         switch answer {
         case .allow(let forConversation):
-            if let oid = (forConversation ? (pending.allowAlways ?? pending.allowOnce) : (pending.allowOnce ?? pending.allowAlways)) {
+            if let oid = (forConversation ? (pending.allowAlways ?? pending.allowOnce) : pending.allowOnce) {
                 outcome = ["outcome": "selected", "optionId": .string(oid)]
             } else {
                 outcome = ["outcome": "cancelled"]
@@ -307,6 +307,7 @@ final class AgyAcpSession {
         }
         if id == promptRequest {
             promptRequest = nil
+            waiting.removeAll()
             liveTextID = nil
             liveText = ""
             liveThoughtID = nil

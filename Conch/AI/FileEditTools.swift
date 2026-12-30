@@ -85,7 +85,8 @@ extension AgentToolbox {
         case "edit_file":
             return try await edit(location, path: path, input: input)
         case "write_file":
-            return try await write(location, path: path, content: input["content"]?.string ?? "")
+            guard let content = input["content"]?.string else { throw ToolError("需要 content（字符串）") }
+            return try await write(location, path: path, content: content)
         default:
             throw ToolError("未知工具 \(name)")
         }
@@ -128,7 +129,7 @@ extension AgentToolbox {
 
     private func write(_ location: FileLocation, path: String, content: String) async throws -> String {
         guard !path.isEmpty else { throw ToolError("需要 path") }
-        let exists = await location.exists(path)
+        let exists = try await location.exists(path)
         let size = ByteCountFormatter.string(fromByteCount: Int64(content.utf8.count), countStyle: .file)
         guard await confirm(ConfirmationRequest(
             title: exists ? String(localized: "覆盖 \(location.displayName) 上的 \(path)？") : String(localized: "在 \(location.displayName) 上新建 \(path)？"),
@@ -233,7 +234,11 @@ enum FileLocation {
         return try await Self.withSFTP(host) { sftp in
             let file = try await sftp.openFile(filePath: Self.remotePath(path), flags: .read)
             defer { Task { try? await file.close() } }
-            if let size = try? await file.readAttributes().size, size > UInt64(limit) {
+            let attributes = try await file.readAttributes()
+            guard let size = attributes.size else {
+                throw AgentToolbox.ToolError("读不到 \(path) 的大小，无法确认是否超过上限")
+            }
+            guard size <= UInt64(limit) else {
                 throw AgentToolbox.ToolError("文件太大（\(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))），\(hint)")
             }
             var buffer = try await file.readAll()
@@ -241,43 +246,61 @@ enum FileLocation {
         }
     }
 
-    /// Writes in place, so a server file keeps its mode.
+    /// Local writes replace atomically; server writes go through a temp file and rename.
     @MainActor
     func write(_ data: Data, to path: String) async throws {
         if let url = try deviceURL(path) {
-            if FileManager.default.fileExists(atPath: url.path) {
-                let handle = try FileHandle(forWritingTo: url)
-                defer { try? handle.close() }
-                try handle.truncate(atOffset: 0)
-                try handle.write(contentsOf: data)
-            } else {
+            if !FileManager.default.fileExists(atPath: url.path) {
                 try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                guard FileManager.default.createFile(atPath: url.path, contents: data, attributes: [.posixPermissions: 0o644]) else {
-                    throw AgentToolbox.ToolError("写不进 \(path)")
-                }
             }
+            try data.write(to: url, options: .atomic)
             return
         }
         guard case .server(let host) = self else { return }
         try await Self.withSFTP(host) { sftp in
-            let file = try await sftp.openFile(filePath: Self.remotePath(path), flags: [.write, .create, .truncate])
+            let target = Self.remotePath(path)
+            let temp = "\(target).conch-tmp-\(UUID().uuidString.prefix(8))"
+            let file = try await sftp.openFile(filePath: temp, flags: [.write, .create, .truncate])
             do {
                 try await file.write(ByteBuffer(bytes: data), at: 0)
+                try await file.close()
             } catch {
                 try? await file.close()
+                try? await sftp.remove(at: temp)
                 throw error
             }
-            try await file.close()
+            do {
+                try await sftp.rename(at: temp, to: target)
+            } catch {
+                try? await sftp.remove(at: temp)
+                // Some servers refuse to rename over an existing file; lower to in-place write.
+                let file = try await sftp.openFile(filePath: target, flags: [.write, .create, .truncate])
+                do {
+                    try await file.write(ByteBuffer(bytes: data), at: 0)
+                    try await file.close()
+                } catch {
+                    try? await file.close()
+                    throw error
+                }
+            }
         }
     }
 
     @MainActor
-    func exists(_ path: String) async -> Bool {
+    func exists(_ path: String) async throws -> Bool {
         switch self {
         case .shared:
-            return ((try? deviceURL(path)) ?? nil).map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+            guard let url = try deviceURL(path) else { return false }
+            return FileManager.default.fileExists(atPath: url.path)
         case .server(let host):
-            return (try? await Self.withSFTP(host) { sftp in _ = try await sftp.getAttributes(at: Self.remotePath(path)) }) != nil
+            do {
+                try await Self.withSFTP(host) { sftp in
+                    _ = try await sftp.getAttributes(at: Self.remotePath(path))
+                }
+                return true
+            } catch let status as SFTPMessage.Status where status.errorCode == .noSuchFile {
+                return false
+            }
         }
     }
 

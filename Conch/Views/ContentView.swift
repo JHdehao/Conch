@@ -161,7 +161,7 @@ struct ContentView: View {
             #if os(iOS)
             if url.scheme == WidgetLink.scheme { return openWidgetLink(url) }
             #endif
-            if url.pathExtension == ConchFile.fileExtension {
+            if url.isFileURL, url.pathExtension == ConchFile.fileExtension {
                 router.presentSheet(.importShare(url))
             } else if url.isFileURL {
                 receiveFile(url)

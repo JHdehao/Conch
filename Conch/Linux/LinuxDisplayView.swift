@@ -1,6 +1,6 @@
 import SwiftUI
 
-#if os(iOS) && canImport(KernariumLoader)
+#if os(iOS)
 import KernariumLoader
 import MetalKit
 import UIKit
@@ -351,6 +351,9 @@ struct LinuxDisplaySheet: View {
                     ctrlHeld = false
                 }
             }
+            .onChange(of: linux.phase) { _, _ in
+                ctrlHeld = false
+            }
         }
         .task {
             if !linux.isRunning { try? await linux.start() }
@@ -363,10 +366,14 @@ struct LinuxDisplaySheet: View {
     }
 
     private func sendCtrlKey(_ code: UInt16) {
-        kernarium_runtime_loader_send_key(LinuxKeyboard.leftCtrl, 1)
+        if !ctrlHeld {
+            kernarium_runtime_loader_send_key(LinuxKeyboard.leftCtrl, 1)
+        }
         kernarium_runtime_loader_send_key(code, 1)
         kernarium_runtime_loader_send_key(code, 0)
-        kernarium_runtime_loader_send_key(LinuxKeyboard.leftCtrl, 0)
+        if !ctrlHeld {
+            kernarium_runtime_loader_send_key(LinuxKeyboard.leftCtrl, 0)
+        }
     }
 }
 #else

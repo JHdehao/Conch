@@ -39,6 +39,7 @@ enum SSHConnector {
 
         let validator = HostKeyValidator(host: target.hostname, port: target.port, prompts: prompts)
         let hostKeyValidator: SSHHostKeyValidator = target.isLinux ? .acceptAnything() : .custom(validator)
+        defer { validator.cancel() }
         do {
             let client: SSHClient
             let channel: Channel?
@@ -54,13 +55,17 @@ enum SSHConnector {
                 do {
                     // connect(on:) edits the channel's pipeline synchronously, which NIO only
                     // allows on the channel's own event loop, so run it there.
-                    client = try await withTaskExecutorPreference(EventLoopTaskExecutor(tunnel.eventLoop)) {
-                        try await SSHClient.connect(
-                            on: tunnel,
-                            authenticationMethod: auth,
-                            hostKeyValidator: hostKeyValidator,
-                            algorithms: .all
-                        )
+                    client = try await withTaskCancellationHandler {
+                        try await withTaskExecutorPreference(EventLoopTaskExecutor(tunnel.eventLoop)) {
+                            try await SSHClient.connect(
+                                on: tunnel,
+                                authenticationMethod: auth,
+                                hostKeyValidator: hostKeyValidator,
+                                algorithms: .all
+                            )
+                        }
+                    } onCancel: {
+                        validator.cancel()
                     }
                 } catch {
                     tunnel.close(promise: nil)
@@ -68,20 +73,25 @@ enum SSHConnector {
                 }
                 channel = tunnel
             } else {
-                client = try await SSHClient.connect(
-                    host: target.hostname,
-                    port: target.port,
-                    authenticationMethod: auth,
-                    hostKeyValidator: hostKeyValidator,
-                    reconnect: .never,
-                    algorithms: .all,
-                    connectTimeout: .seconds(15)
-                )
+                client = try await withTaskCancellationHandler {
+                    try await SSHClient.connect(
+                        host: target.hostname,
+                        port: target.port,
+                        authenticationMethod: auth,
+                        hostKeyValidator: hostKeyValidator,
+                        reconnect: .never,
+                        algorithms: .all,
+                        connectTimeout: .seconds(15)
+                    )
+                } onCancel: {
+                    validator.cancel()
+                }
                 channel = underlyingChannel(of: client)
             }
             if channel == nil { keepAliveLog.error("no underlying channel for \(target.hostname, privacy: .public); keepalive disabled") }
             return SSHConnection(client: client, channel: channel)
         } catch {
+            if Task.isCancelled { throw CancellationError() }
             if let failure = validator.failure { throw failure }
             if case SSHClientError.allAuthenticationOptionsFailed = error { throw TransportError.authenticationFailed }
             throw error
@@ -108,16 +118,21 @@ enum SSHConnector {
             return nil
         }
         let strictValidator = HostKeyValidator(host: target.hostname, port: target.port, prompts: prompts, strictKnownOnly: true)
+        defer { strictValidator.cancel() }
         do {
-            let client = try await SSHClient.connect(
-                host: directHost,
-                port: target.port,
-                authenticationMethod: auth,
-                hostKeyValidator: .custom(strictValidator),
-                reconnect: .never,
-                algorithms: .all,
-                connectTimeout: .seconds(4)
-            )
+            let client = try await withTaskCancellationHandler {
+                try await SSHClient.connect(
+                    host: directHost,
+                    port: target.port,
+                    authenticationMethod: auth,
+                    hostKeyValidator: .custom(strictValidator),
+                    reconnect: .never,
+                    algorithms: .all,
+                    connectTimeout: .seconds(4)
+                )
+            } onCancel: {
+                strictValidator.cancel()
+            }
             keepAliveLog.info("direct SSH shortcut \(target.hostname, privacy: .public) → \(directHost, privacy: .public)")
             let channel = underlyingChannel(of: client)
             return SSHConnection(client: client, channel: channel)
@@ -389,13 +404,26 @@ enum DirectRoute {
 
 /// Checks the server's host key against `KnownHosts`, asking the user on first contact.
 final class HostKeyValidator: NIOSSHClientServerAuthenticationDelegate, @unchecked Sendable {
+    private enum Settlement {
+        case alreadyDone
+        case success
+        case failure(TransportError)
+    }
+
     let host: String
     let port: Int
     let prompts: TransportPrompts
     /// When true (used by LAN shortcuts), only already-trusted matching keys succeed;
     /// unknown or mismatched keys fail silently without prompting so caller falls back to Tailscale.
     let strictKnownOnly: Bool
-    private(set) var failure: TransportError?
+    private let lock = NSLock()
+    private var _failure: TransportError?
+    private var completed = false
+    private var cancelled = false
+    private var promptTask: Task<Void, Never>?
+    private var pendingPromise: EventLoopPromise<Void>?
+
+    var failure: TransportError? { lock.withLock { _failure } }
 
     init(host: String, port: Int, prompts: TransportPrompts, strictKnownOnly: Bool = false) {
         self.host = host
@@ -411,28 +439,99 @@ final class HostKeyValidator: NIOSSHClientServerAuthenticationDelegate, @uncheck
 
         switch KnownHosts.check(host: host, port: port, fingerprint: fingerprint) {
         case .trusted:
-            validationCompletePromise.succeed(())
+            settle(validationCompletePromise, error: nil)
         case .mismatch(let expected):
-            let error = TransportError.hostKeyMismatch(expected: expected, actual: fingerprint)
-            failure = error
-            validationCompletePromise.fail(error)
+            settle(validationCompletePromise, error: .hostKeyMismatch(expected: expected, actual: fingerprint))
         case .unknown:
             if strictKnownOnly {
-                let error = TransportError.hostKeyRejected
-                failure = error
-                validationCompletePromise.fail(error)
+                settle(validationCompletePromise, error: .hostKeyRejected)
                 return
             }
             let (host, port, prompts) = (host, port, prompts)
-            Task {
-                if await prompts.confirmHostKey(fingerprint, keyType) {
-                    KnownHosts.trust(host: host, port: port, fingerprint: fingerprint)
-                    validationCompletePromise.succeed(())
+            let task = Task { [weak self] in
+                let accepted = await prompts.confirmHostKey(fingerprint, keyType)
+                guard !Task.isCancelled, let self else { return }
+                if accepted {
+                    self.trustAndComplete(host: host, port: port, fingerprint: fingerprint, promise: validationCompletePromise)
                 } else {
-                    self.failure = .hostKeyRejected
-                    validationCompletePromise.fail(TransportError.hostKeyRejected)
+                    self.settle(validationCompletePromise, error: .hostKeyRejected)
                 }
             }
+            let started: Bool = lock.withLock {
+                guard !cancelled, !completed else { return false }
+                pendingPromise = validationCompletePromise
+                promptTask = task
+                return true
+            }
+            if !started {
+                task.cancel()
+                settle(validationCompletePromise, error: .hostKeyRejected)
+            }
+        }
+    }
+
+    /// Cancels a pending host-key prompt. The promise is failed at most once and the key
+    /// is never trusted after cancellation.
+    func cancel() {
+        let (task, promise, error): (Task<Void, Never>?, EventLoopPromise<Void>?, TransportError?) = lock.withLock {
+            cancelled = true
+            let task = promptTask
+            promptTask = nil
+            guard !completed else { return (task, nil, nil) }
+            let promise = pendingPromise
+            pendingPromise = nil
+            guard let promise else { return (task, nil, nil) }
+            completed = true
+            let error = _failure ?? TransportError.hostKeyRejected
+            _failure = error
+            return (task, promise, error)
+        }
+        task?.cancel()
+        if let promise { promise.fail(error ?? .hostKeyRejected) }
+    }
+
+    private func settle(_ promise: EventLoopPromise<Void>, error: TransportError?) {
+        let settlement: Settlement = lock.withLock {
+            guard !completed else { return .alreadyDone }
+            completed = true
+            pendingPromise = nil
+            promptTask = nil
+            if let error {
+                _failure = error
+                return .failure(error)
+            }
+            if cancelled {
+                let error = _failure ?? TransportError.hostKeyRejected
+                _failure = error
+                return .failure(error)
+            }
+            return .success
+        }
+        switch settlement {
+        case .alreadyDone: break
+        case .success: promise.succeed(())
+        case .failure(let error): promise.fail(error)
+        }
+    }
+
+    private func trustAndComplete(host: String, port: Int, fingerprint: String, promise: EventLoopPromise<Void>) {
+        let settlement: Settlement = lock.withLock {
+            guard !completed else { return .alreadyDone }
+            completed = true
+            pendingPromise = nil
+            promptTask = nil
+            guard !cancelled else {
+                let error = _failure ?? TransportError.hostKeyRejected
+                _failure = error
+                return .failure(error)
+            }
+            KnownHosts.trust(host: host, port: port, fingerprint: fingerprint)
+            return .success
+        }
+        switch settlement {
+        case .alreadyDone: break
+        case .success: promise.succeed(())
+        case .failure(let error): promise.fail(error)
         }
     }
 }

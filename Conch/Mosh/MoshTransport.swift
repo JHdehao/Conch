@@ -108,7 +108,7 @@ final class MoshTransport: TerminalTransport, @unchecked Sendable {
         let script = """
         echo "CONCH_SSH_CONNECTION=$SSH_CONNECTION"; \
         PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:/snap/bin:/opt/local/bin"; \
-        exec \(server) new -s -c 256 -l LANG=en_US.UTF-8 -l LC_ALL=en_US.UTF-8
+        exec \(ShellQuoting.quote(server)) new -s -c 256 -l LANG=en_US.UTF-8 -l LC_ALL=en_US.UTF-8
         """
         let command = "sh -c \(ShellQuoting.quote(script))"
 

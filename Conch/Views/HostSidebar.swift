@@ -15,6 +15,7 @@ struct HostSidebar: View {
     let onOpenNewTab: (Host) -> Void
     var onOpenLinux: (() -> Void)? = nil
     @State private var showingLinuxDisplay = false
+    @State private var pendingDelete: Host?
 
     var body: some View {
         list
@@ -89,7 +90,7 @@ struct HostSidebar: View {
                         .tint(.primary)
                         .contextMenu { menuItems(for: host) }
                         .swipeActions(edge: .trailing) {
-                            Button(role: .destructive) { onDelete(host) } label: { Label("删除", systemImage: "trash") }
+                            Button(role: .destructive) { pendingDelete = host } label: { Label("删除", systemImage: "trash") }
                             Button { onEdit(host) } label: { Label("编辑", systemImage: "pencil") }
                                 .tint(.gray)
                         }
@@ -101,6 +102,17 @@ struct HostSidebar: View {
         .conchGroupedBackground()
         .sheet(isPresented: $showingLinuxDisplay) {
             LinuxDisplaySheet()
+        }
+        .confirmationDialog("删除这台服务器？", isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }), titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                if let host = pendingDelete {
+                    pendingDelete = nil
+                    onDelete(host)
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("会从本机删除这台服务器及其钥匙串中的密码，无法撤销。")
         }
     }
     #endif

@@ -89,6 +89,8 @@ pub fn kind_for_path(path: &str) -> PreviewKind {
 pub enum Segment {
     Text(String),
     Media { path: String, kind: PreviewKind, label: String },
+    /// OpenUI Lang 生成式界面块（```openui 围栏内容）
+    OpenUi(String),
 }
 
 /// 把助手回复拆成普通文本与媒体/文档片段：
@@ -99,8 +101,28 @@ pub fn split_segments(text: &str) -> Vec<Segment> {
     let mut segs: Vec<Segment> = Vec::new();
     let mut buf = String::new();
     let mut in_fence = false;
+    // ```openui ... ``` 生成式界面块收集状态
+    let mut in_openui = false;
+    let mut openui_buf = String::new();
     for line in text.split_inclusive('\n') {
         let trimmed = line.trim_start();
+        if in_openui {
+            let is_close = trimmed.starts_with("```") || trimmed.starts_with("~~~");
+            if is_close {
+                push_text(&mut buf, &mut segs);
+                segs.push(Segment::OpenUi(openui_buf.trim().to_string()));
+                openui_buf.clear();
+                in_openui = false;
+            } else {
+                openui_buf.push_str(line);
+            }
+            continue;
+        }
+        if !in_fence && is_openui_fence(trimmed) {
+            in_openui = true;
+            openui_buf.clear();
+            continue;
+        }
         if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
             in_fence = !in_fence;
             buf.push_str(line);
@@ -112,11 +134,33 @@ pub fn split_segments(text: &str) -> Vec<Segment> {
         }
         scan_line(line, &mut buf, &mut segs);
     }
+    if in_openui {
+        // 流式输出尚未闭合：按普通代码块原文显示，等闭合后再渲染成界面
+        buf.push_str("```openui\n");
+        buf.push_str(&openui_buf);
+    }
     if segs.is_empty() {
         return vec![Segment::Text(text.to_string())];
     }
     push_text(&mut buf, &mut segs);
-    segs
+    if segs.is_empty() {
+        vec![Segment::Text(text.to_string())]
+    } else {
+        segs
+    }
+}
+/// 是否是 OpenUI 代码围栏开头（```openui 或 ~~~openui，允许前后空白）
+fn is_openui_fence(trimmed: &str) -> bool {
+    let rest = trimmed
+        .strip_prefix("```")
+        .or_else(|| trimmed.strip_prefix("~~~"));
+    match rest {
+        Some(r) => {
+            let tag = r.trim();
+            tag.eq_ignore_ascii_case("openui") || tag.eq_ignore_ascii_case("openui-lang")
+        }
+        None => false,
+    }
 }
 
 fn push_text(buf: &mut String, segs: &mut Vec<Segment>) {
@@ -304,9 +348,10 @@ pub fn normalize_path(raw: &str) -> String {
     if out.contains('%') {
         out = percent_decode(&out);
     }
-    if let Some(rest) = out.strip_prefix("~/") {
-        let home = crate::runtime::home_dir();
-        out = format!("{}/{rest}", home.to_string_lossy());
+    if let Some(rest) = out.strip_prefix("~/")
+        && let Ok(home) = std::env::var("HOME")
+    {
+        out = format!("{home}/{rest}");
     }
     out
 }
@@ -364,10 +409,18 @@ pub fn parse_user_attachments(text: &str) -> (Vec<(bool, String)>, String) {
     (atts, body)
 }
 
+pub fn scaled_image_limits() -> rune::ImageLimits {
+    rune::ImageLimits::new()
+        .with_max_source_side(32_768)
+        .with_max_source_pixels(256_000_000)
+}
+
 pub struct ImageView {
     pub image: rune::Image,
     pub zoom: f32,
     pub pan: [f32; 2],
+    pub last_ready: bool,
+    pub last_err: bool,
 }
 
 pub struct MediaView {
@@ -443,6 +496,8 @@ pub struct DocView {
     pub page: usize,
     pub page_image: Option<rune::Image>,
     pub status: String,
+    pub last_ready: bool,
+    pub last_err: bool,
 }
 
 pub enum PreviewBody {
@@ -484,11 +539,16 @@ pub fn open_as(st: &mut State, raw_path: &str, forced: Option<PreviewKind>) {
                 let lower = path.to_ascii_lowercase();
                 let image = if lower.ends_with(".gif") {
                     // 完整解码 GIF 以播放动画（file_scaled 只取首帧）。
-                    cache.file(&path, 1400.0, 1.5)
+                    cache.file(&path, 2048.0, 1.5)
+                } else if lower.ends_with(".svg") || lower.ends_with(".svgz") {
+                    cache.file_scaled_with_limits(&path, 2048.0, 1.0, scaled_image_limits())
                 } else {
-                    cache.file_scaled(&path, 1400.0, 1.5)
+                    // 全屏放大预览保留最高 4096px 锐度（小图不放大），并允许超长截图/全景图降采样解码。
+                    cache.file_scaled_with_limits(&path, 4096.0, 1.0, scaled_image_limits())
                 };
-                PreviewBody::Image(ImageView { image, zoom: 1.0, pan: [0.0, 0.0] })
+                let last_ready = image.is_ready();
+                let last_err = image.error().is_some();
+                PreviewBody::Image(ImageView { image, zoom: 1.0, pan: [0.0, 0.0], last_ready, last_err })
             }
             None => PreviewBody::Failed("图片缓存尚未就绪".into()),
         },
@@ -523,6 +583,8 @@ pub fn open_as(st: &mut State, raw_path: &str, forced: Option<PreviewKind>) {
             page: 0,
             page_image: None,
             status: "正在转换文档页面…".into(),
+            last_ready: false,
+            last_err: false,
         }),
         PreviewKind::Text => PreviewBody::Loading,
         PreviewKind::Html => PreviewBody::Html,
@@ -539,18 +601,7 @@ pub fn open_as(st: &mut State, raw_path: &str, forced: Option<PreviewKind>) {
 }
 
 pub fn open_external(path: &str) {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(path).spawn();
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let _ = std::process::Command::new("cmd").args(["/C", "start", "", path]).spawn();
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
-    }
+    let _ = std::process::Command::new("xdg-open").arg(path).spawn();
 }
 
 fn spawn_model(
@@ -591,14 +642,18 @@ fn load_model_sync(path: &str, cache: Option<Arc<rune::ImageCache>>) -> Result<M
         })
         .ok_or_else(|| "无法识别 3D 模型格式（支持 GLB / glTF / OBJ / STL / PLY）".to_string())?;
     let bytes = std::fs::read(p).map_err(|e| format!("读取模型失败：{e}"))?;
-    let parent = p.parent().unwrap_or(Path::new("/")).to_path_buf();
-    let root = parent.canonicalize().unwrap_or_else(|_| parent.clone());
+    // 先 canonicalize 模型文件本身再取 parent，避免相对路径 `model.glb` 的 parent 为空串绕过 starts_with 校验。
+    let canon_model = p.canonicalize().map_err(|e| format!("解析模型路径失败：{e}"))?;
+    let root = canon_model
+        .parent()
+        .ok_or_else(|| "无法解析模型所在目录".to_string())?
+        .to_path_buf();
     let read = |name: &str| -> Option<Vec<u8>> {
         let rel = Path::new(name);
         if rel.is_absolute() {
             return None;
         }
-        let candidate = parent.join(rel);
+        let candidate = root.join(rel);
         let canon = candidate.canonicalize().ok()?;
         if !canon.starts_with(&root) {
             return None;
@@ -649,12 +704,16 @@ fn spawn_document(handle: crate::StateHandle, token: u64, path: String, kind: Pr
                     Ok(pages) => {
                         let page_image = pages
                             .first()
-                            .and_then(|p| cache.as_ref().map(|c| c.file_scaled(p, 1300.0, 1.0)));
+                            .and_then(|p| cache.as_ref().map(|c| c.file_scaled(p, 1600.0, 1.0)));
+                        let last_ready = page_image.as_ref().is_some_and(|i| i.is_ready());
+                        let last_err = page_image.as_ref().is_some_and(|i| i.error().is_some());
                         pv.body = PreviewBody::Document(DocView {
                             pages,
                             page: 0,
                             page_image,
                             status: String::new(),
+                            last_ready,
+                            last_err,
                         });
                     }
                     Err(e) => pv.body = PreviewBody::Failed(e),
@@ -666,18 +725,11 @@ fn spawn_document(handle: crate::StateHandle, token: u64, path: String, kind: Pr
 }
 
 fn cache_root() -> PathBuf {
-    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
-        let trimmed = xdg.trim();
-        if !trimmed.is_empty() {
-            let p = PathBuf::from(trimmed).join("conch-rune/preview");
-            if std::fs::create_dir_all(&p).is_ok() {
-                return p;
-            }
+    if let Ok(home) = std::env::var("HOME") {
+        let p = PathBuf::from(home).join("data/sata/cache/conch-rune/preview");
+        if std::fs::create_dir_all(&p).is_ok() {
+            return p;
         }
-    }
-    let p = crate::runtime::home_dir().join(".cache/conch-rune/preview");
-    if std::fs::create_dir_all(&p).is_ok() {
-        return p;
     }
     let p = std::env::temp_dir().join("conch-rune-preview");
     let _ = std::fs::create_dir_all(&p);
@@ -728,7 +780,8 @@ fn prepare_document_pages(path: &str, kind: PreviewKind) -> Result<Vec<String>, 
     if !existing.is_empty() {
         return Ok(existing.into_iter().map(|n| dir.join(n).to_string_lossy().into_owned()).collect());
     }
-    let tmp = root.join(format!("{key}.tmp-{}", std::process::id()));
+    let uniq = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
+    let tmp = root.join(format!("{key}.tmp-{}-{uniq}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).map_err(|e| format!("创建预览缓存目录失败：{e}"))?;
     let result = (|| -> Result<Vec<String>, String> {
@@ -847,18 +900,46 @@ fn read_text_file(path: &str) -> Result<String, String> {
 
 pub fn poll(st: &mut State, tx: &mut rune::Tx) -> bool {
     let Some(pv) = st.preview.as_mut() else { return false };
-    let PreviewBody::Media(m) = &mut pv.body else { return false };
-    let playing = m.player.is_playing();
-    let seeking = m.player.is_seeking();
-    if playing || seeking {
-        tx.wake_after(Duration::from_millis(33));
+    match &mut pv.body {
+        PreviewBody::Image(iv) => {
+            let ready = iv.image.is_ready();
+            let has_err = iv.image.error().is_some();
+            let changed = ready != iv.last_ready || has_err != iv.last_err;
+            iv.last_ready = ready;
+            iv.last_err = has_err;
+            if changed {
+                tx.instant();
+            }
+            changed
+        }
+        PreviewBody::Document(doc) => {
+            let (ready, has_err) = match &doc.page_image {
+                Some(img) => (img.is_ready(), img.error().is_some()),
+                None => (false, false),
+            };
+            let changed = ready != doc.last_ready || has_err != doc.last_err;
+            doc.last_ready = ready;
+            doc.last_err = has_err;
+            if changed {
+                tx.instant();
+            }
+            changed
+        }
+        PreviewBody::Media(m) => {
+            let playing = m.player.is_playing();
+            let seeking = m.player.is_seeking();
+            if playing || seeking {
+                tx.wake_after(Duration::from_millis(33));
+            }
+            let time = m.player.time();
+            let changed = (time - m.last_time).abs() > 0.002 || seeking != m.last_seeking || playing != m.last_playing;
+            m.last_time = time;
+            m.last_seeking = seeking;
+            m.last_playing = playing;
+            changed
+        }
+        _ => false,
     }
-    let time = m.player.time();
-    let changed = (time - m.last_time).abs() > 0.002 || seeking != m.last_seeking || playing != m.last_playing;
-    m.last_time = time;
-    m.last_seeking = seeking;
-    m.last_playing = playing;
-    changed
 }
 
 pub fn handle_key(st: &mut State, key: &rune::Key, tx: &mut rune::Tx) -> bool {
@@ -952,7 +1033,9 @@ pub fn change_page(st: &mut State, delta: i32) {
         return;
     }
     doc.page = next;
-    doc.page_image = cache.map(|c| c.file_scaled(&doc.pages[next], 1300.0, 1.0));
+    doc.page_image = cache.map(|c| c.file_scaled(&doc.pages[next], 1600.0, 1.0));
+    doc.last_ready = doc.page_image.as_ref().is_some_and(|i| i.is_ready());
+    doc.last_err = doc.page_image.as_ref().is_some_and(|i| i.error().is_some());
 }
 
 pub fn zoom_image(st: &mut State, factor: f32) {
@@ -1047,5 +1130,146 @@ mod tests {
     fn normalizes_file_urls() {
         assert_eq!(normalize_path("file:///tmp/a%20b.png"), "/tmp/a b.png");
         assert_eq!(normalize_path(" \"/tmp/x.png\" "), "/tmp/x.png");
+    }
+
+    #[test]
+    fn headless_click_thumbnail_opens_and_wakes_on_decode() {
+        let path = std::env::temp_dir().join(format!("conch-thumb-click-{}.png", std::process::id()));
+        let (w, h) = (640u32, 360u32);
+        let mut rgba = vec![0u8; (w as usize) * (h as usize) * 4];
+        for px in rgba.chunks_exact_mut(4) {
+            px.copy_from_slice(&[56, 130, 246, 255]);
+        }
+        let png = rune::Pixels::from_rgba(w, h, rgba).to_png().expect("encode png");
+        std::fs::write(&path, png).expect("write png");
+        let path_str = path.to_string_lossy().into_owned();
+
+        let mut spec = rune::AppSpec::new(
+            "conch-thumb-test",
+            (1280.0, 800.0),
+            || unreachable!(),
+            crate::view::view,
+        );
+        spec.setup = Some(crate::app_setup);
+        spec.poll = Some(crate::app_poll);
+
+        let mut rt = rune::App::new(spec)
+            .init(move || {
+                let mut st = crate::State::new(None);
+                let conv = crate::model::Conversation {
+                    id: "c-thumb".into(),
+                    host_id: "local".into(),
+                    host_name: "本机".into(),
+                    kind: crate::model::AgentKind::Claude,
+                    cwd: "/tmp".into(),
+                    title: "缩略图测试".into(),
+                    worktree_branch: String::new(),
+                    role: crate::model::ConvRole::Standalone,
+                    model_override: None,
+                    permission: crate::model::PermissionPolicy::Auto,
+                    session_id: None,
+                    history_path: None,
+                    run_dir: None,
+                    remote_pid: None,
+                    input_holder_pid: None,
+                    status: crate::model::ConvStatus::Idle,
+                    loading_history: false,
+                    items: vec![crate::model::ChatItem::User {
+                        text: format!("[附件图片: {path_str}]\n\n看下这张图"),
+                    }],
+                    expanded_groups: Default::default(),
+                    expanded_items: Default::default(),
+                    step_card_overrides: Default::default(),
+                    usage: Default::default(),
+                    live_telemetry: None,
+                    loading_telemetry: false,
+                    selected_quota_group: None,
+                    turn_started_at: None,
+                    last_turn_secs: None,
+                    attachments: Vec::new(),
+                    draft: String::new(),
+                    diff_text: String::new(),
+                    worktrees: Vec::new(),
+                    last_error: String::new(),
+                    pending_followups: Vec::new(),
+                    history_epoch: 0,
+                    live_write_seq: 0,
+                    user_stopped_at: None,
+                };
+                st.conversations.push(conv);
+                st.open_conversation_with_mode("c-thumb".into(), None);
+                st
+            })
+            .headless_runtime((1280.0, 800.0), rune::Env::new(true, 1.0));
+        rt.frame(0.0);
+
+        // 找到聊天流内的缩略图卡片并真实点击
+        let thumb_el = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref().is_some_and(|k| k.starts_with("att-") && k.ends_with("-0-0")))
+            .expect("thumbnail card should render in chat stream");
+        assert!(thumb_el.rect[2] >= 20.0 && thumb_el.rect[3] >= 20.0, "thumb rect collapsed: {:?}", thumb_el.rect);
+
+        let cx = thumb_el.rect[0] + thumb_el.rect[2] * 0.5;
+        let cy = thumb_el.rect[1] + thumb_el.rect[3] * 0.5;
+        rt.pointer_down(cx, cy);
+        rt.pointer_up(cx, cy);
+        rt.frame(1.0 / 60.0);
+
+        let pv = rt.state.preview.as_ref().expect("clicking thumbnail must open preview overlay");
+        assert_eq!(pv.kind, PreviewKind::Image);
+        let PreviewBody::Image(iv) = &pv.body else { panic!("expected PreviewBody::Image") };
+        let img = iv.image.clone();
+        img.wait().expect("full-res preview image decoded");
+        assert!(img.is_ready());
+
+        // 模拟 waker 唤醒后的下一帧：由 runtime 自身驱动 app_poll，必须检测到解码完成并重绘出 `pv-img-vp`
+        rt.frame(2.0 / 60.0);
+        let vp_el = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("pv-img-vp"))
+            .expect("decoded fullscreen image viewport pv-img-vp should render");
+
+        // 稳态后再 poll 一次必须返回 false，避免空转刷帧
+        let mut tx = rune::Tx::default();
+        assert!(!poll(&mut rt.state, &mut tx), "second poll without state change must be idle");
+
+        // 拖动平移不关闭预览
+        let vx = vp_el.rect[0] + vp_el.rect[2] * 0.5;
+        let vy = vp_el.rect[1] + vp_el.rect[3] * 0.5;
+        rt.pointer_down(vx, vy);
+        rt.pointer_move(vx + 40.0, vy + 25.0);
+        rt.pointer_up(vx + 40.0, vy + 25.0);
+        rt.frame(3.0 / 60.0);
+        assert!(rt.state.preview.is_some(), "dragging image should pan, not close preview");
+
+        // 单击大图关闭预览
+        rt.pointer_down(vx, vy);
+        rt.pointer_up(vx, vy);
+        rt.frame(4.0 / 60.0);
+        assert!(rt.state.preview.is_none(), "clicking preview image without drag should close preview");
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn poll_reports_error_transition_for_missing_image() {
+        let mut st = crate::State::new(None);
+        st.image_cache = Some(Arc::new(rune::ImageCache::new(Arc::new(|| {}))));
+        open(&mut st, "/tmp/conch-definitely-does-not-exist-preview.png");
+        let PreviewBody::Image(iv) = &st.preview.as_ref().unwrap().body else {
+            panic!("expected image preview");
+        };
+        let img = iv.image.clone();
+        let was_err = iv.last_err;
+        assert!(img.wait().is_err());
+        let mut tx = rune::Tx::default();
+        let woke = poll(&mut st, &mut tx);
+        if !was_err {
+            assert!(woke, "poll must wake redraw when image decode fails");
+        }
+        assert!(!poll(&mut st, &mut tx));
     }
 }

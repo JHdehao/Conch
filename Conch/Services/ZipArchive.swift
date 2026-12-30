@@ -47,8 +47,14 @@ struct ZipArchive {
         var cursor = Int(bytes.u32(end + 16))
 
         var entries: [Entry] = []
+        var totalUncompressed = 0
+        let maxEntrySize = 128 * 1024 * 1024
+        let maxTotalSize = 256 * 1024 * 1024
         for _ in 0..<count {
             guard cursor + 46 <= bytes.count, bytes.u32(cursor) == 0x0201_4B50 else { throw ZipError.notAZip }
+            let flags = bytes.u16(cursor + 8)
+            guard flags & 0x0001 == 0 else { throw ZipError.unsupported("encrypted") }
+            let expectedCRC = bytes.u32(cursor + 16)
             let method = bytes.u16(cursor + 10)
             let compressedSize = Int(bytes.u32(cursor + 20))
             let size = Int(bytes.u32(cursor + 24))
@@ -56,22 +62,32 @@ struct ZipArchive {
             let extraLength = Int(bytes.u16(cursor + 30))
             let commentLength = Int(bytes.u16(cursor + 32))
             let localOffset = Int(bytes.u32(cursor + 42))
-            let name = Self.name(Data(bytes[(cursor + 46)..<(cursor + 46 + nameLength)]), utf8Flag: bytes.u16(cursor + 8) & 0x0800 != 0)
+            guard nameLength >= 0, extraLength >= 0, commentLength >= 0,
+                  cursor + 46 + nameLength + extraLength + commentLength <= bytes.count
+            else { throw ZipError.corrupt("central directory") }
+            let name = Self.name(Data(bytes[(cursor + 46)..<(cursor + 46 + nameLength)]), utf8Flag: flags & 0x0800 != 0)
             cursor += 46 + nameLength + extraLength + commentLength
 
-            guard localOffset + 30 <= bytes.count, bytes.u32(localOffset) == 0x0403_4B50 else { throw ZipError.corrupt(name) }
+            guard localOffset >= 0, localOffset + 30 <= bytes.count, bytes.u32(localOffset) == 0x0403_4B50 else { throw ZipError.corrupt(name) }
+            guard bytes.u16(localOffset + 6) & 0x0001 == 0 else { throw ZipError.unsupported("encrypted") }
             let start = localOffset + 30 + Int(bytes.u16(localOffset + 26)) + Int(bytes.u16(localOffset + 28))
-            guard start + compressedSize <= bytes.count else { throw ZipError.corrupt(name) }
+            guard start >= 0, start + compressedSize <= bytes.count else { throw ZipError.corrupt(name) }
+            guard size >= 0, size <= maxEntrySize, totalUncompressed + size <= maxTotalSize else { throw ZipError.corrupt(name) }
             let raw = Data(bytes[start..<(start + compressedSize)])
+            let entryData: Data
             switch method {
             case 0:
-                entries.append(Entry(name: name, data: raw))
+                entryData = raw
             case 8:
                 guard let inflated = Self.inflate(raw, size: size) else { throw ZipError.corrupt(name) }
-                entries.append(Entry(name: name, data: inflated))
+                entryData = inflated
             default:
                 throw ZipError.unsupported("method \(method)")
             }
+            guard entryData.count <= maxEntrySize, totalUncompressed + entryData.count <= maxTotalSize else { throw ZipError.corrupt(name) }
+            totalUncompressed += entryData.count
+            guard CRC32.checksum(entryData) == expectedCRC else { throw ZipError.corrupt(name) }
+            entries.append(Entry(name: name, data: entryData))
         }
         self.entries = entries
     }

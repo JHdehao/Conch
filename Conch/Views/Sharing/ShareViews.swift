@@ -686,9 +686,21 @@ struct ExportShareView: View {
         panel.allowedContentTypes = [.conchShare]
         panel.nameFieldStringValue = file.lastPathComponent
         guard panel.runModal() == .OK, let target = panel.url else { return }
+        let temp = target.deletingLastPathComponent()
+            .appendingPathComponent(".\(target.lastPathComponent).tmp-\(UUID().uuidString)")
         do {
-            try? FileManager.default.removeItem(at: target)
-            try FileManager.default.copyItem(at: file, to: target)
+            try FileManager.default.copyItem(at: file, to: temp)
+            do {
+                if FileManager.default.fileExists(atPath: target.path) {
+                    _ = try FileManager.default.replaceItemAt(target, withItemAt: temp)
+                } else {
+                    try FileManager.default.moveItem(at: temp, to: target)
+                }
+            } catch {
+                try? FileManager.default.removeItem(at: temp)
+                throw error
+            }
+            self.error = nil
         } catch {
             self.error = error.localizedDescription
         }

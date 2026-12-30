@@ -139,7 +139,7 @@ enum ShareError: LocalizedError {
 /// each transfer's keys independent. The initiator commits to its hello before
 /// seeing the responder's, so a man in the middle can't search for keys that make
 /// both screens show the same code.
-struct ShareSession {
+final class ShareSession: @unchecked Sendable {
     let peer: ShareHello
     let code: String
     private let sendKey: SymmetricKey
@@ -173,12 +173,12 @@ struct ShareSession {
         code = "\(digits.prefix(3)) \(digits.suffix(3))"
     }
 
-    mutating func seal(_ message: ShareMessage) throws -> Data {
+    func seal(_ message: ShareMessage) throws -> Data {
         defer { sent += 1 }
         return try ChaChaPoly.seal(JSONEncoder().encode(message), using: sendKey, nonce: Self.nonce(sent)).combined
     }
 
-    mutating func open(_ data: Data) throws -> ShareMessage {
+    func open(_ data: Data) throws -> ShareMessage {
         defer { received += 1 }
         guard let box = try? ChaChaPoly.SealedBox(combined: data), box.nonce.withUnsafeBytes({ Data($0) }) == Self.nonce(received).withUnsafeBytes({ Data($0) }),
               let json = try? ChaChaPoly.open(box, using: receiveKey)

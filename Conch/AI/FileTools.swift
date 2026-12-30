@@ -101,7 +101,7 @@ extension AgentToolbox {
             guard await confirm(ConfirmationRequest(
                 title: String(localized: "上传文件到 \(host.displayName)？"),
                 detail: String(localized: "\(localPath)（\(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))）→ \(remotePath)，同名文件会被覆盖"),
-                isDestructive: false
+                isDestructive: true
             )) else { return String(localized: "用户取消了") }
         } else {
             // Into an existing folder: keep the remote file's name.
@@ -112,7 +112,7 @@ extension AgentToolbox {
             guard await confirm(ConfirmationRequest(
                 title: String(localized: "从 \(host.displayName) 下载文件？"),
                 detail: String(localized: "\(remotePath) → \(place)的 \(localPath)"),
-                isDestructive: false
+                isDestructive: FileManager.default.fileExists(atPath: local.path)
             )) else { return String(localized: "用户取消了") }
         }
 
@@ -139,18 +139,22 @@ extension AgentToolbox {
     private static let sizeLimit: Int64 = 1 << 30
 
     static func upload(_ local: URL, to remote: String, over sftp: SFTPClient) async throws -> Int64 {
+        if let size = try? local.resourceValues(forKeys: [.fileSizeKey]).fileSize, Int64(size) > sizeLimit {
+            throw ToolError("文件超过 1 GB")
+        }
         let handle = try FileHandle(forReadingFrom: local)
         defer { try? handle.close() }
         let file = try await sftp.openFile(filePath: remote, flags: [.write, .create, .truncate])
         var offset: UInt64 = 0
         do {
             while let data = try handle.read(upToCount: chunk), !data.isEmpty {
+                guard offset + UInt64(data.count) <= UInt64(sizeLimit) else { throw ToolError("文件超过 1 GB") }
                 try await file.write(ByteBuffer(bytes: data), at: offset)
                 offset += UInt64(data.count)
-                guard offset <= sizeLimit else { throw ToolError("文件超过 1 GB") }
             }
         } catch {
             try? await file.close()
+            try? await sftp.remove(at: remote)
             throw error
         }
         try await file.close()

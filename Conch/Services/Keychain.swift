@@ -1,9 +1,11 @@
 import Foundation
 import Security
+import os
 
 /// Minimal wrapper around generic-password Keychain items.
 enum Keychain {
     private static let service = "com.tj.conch"
+    private static let logger = Logger(subsystem: "com.tj.conch", category: "Keychain")
 
     enum KeychainError: LocalizedError {
         case unexpectedStatus(OSStatus)
@@ -58,6 +60,9 @@ enum Keychain {
     }
 
     static func delete(_ account: String) {
-        SecItemDelete(baseQuery(account) as CFDictionary)
+        let status = SecItemDelete(baseQuery(account) as CFDictionary)
+        if status != errSecSuccess && status != errSecItemNotFound {
+            logger.error("Keychain delete failed: OSStatus \(status)")
+        }
     }
 }

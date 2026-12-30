@@ -7,8 +7,14 @@ use rune::{Cursor, El, Span, TextStyle, Tx, col, el, row, text};
 use crate::theme::{Palette, radius, ty};
 use crate::State;
 
+const MAX_INLINE_DEPTH: u8 = 8;
+
 /// 解析单行/段落中的 Markdown 行内语法，返回纯显示文本与字节偏移 `Span` 列表。
 pub fn parse_inline(src: &str, c: &Palette) -> (String, Vec<Span>) {
+    parse_inline_depth(src, c, 0)
+}
+
+fn parse_inline_depth(src: &str, c: &Palette, depth: u8) -> (String, Vec<Span>) {
     let mut out = String::with_capacity(src.len());
     let mut spans = Vec::new();
     let bytes = src.as_bytes();
@@ -33,75 +39,95 @@ pub fn parse_inline(src: &str, c: &Palette) -> (String, Vec<Span>) {
             }
         }
 
-        // 2. 加粗 **...** 或 __...__
-        if i + 2 <= bytes.len() && (&bytes[i..i + 2] == b"**" || &bytes[i..i + 2] == b"__") {
-            let delim = &src[i..i + 2];
-            if let Some(rel) = src[i + 2..].find(delim) {
-                let inner = &src[i + 2..i + 2 + rel];
-                if !inner.is_empty() && !inner.starts_with(' ') {
-                    let start = out.len();
-                    let (plain, mut sub_spans) = parse_inline(inner, c);
-                    out.push_str(&plain);
-                    let end = out.len();
-                    spans.push(Span::new(start, end).bold().color(c.ink));
-                    for sp in &mut sub_spans {
-                        sp.start += start as u32;
-                        sp.end += start as u32;
-                    }
-                    spans.extend(sub_spans);
-                    i += rel + 4;
-                    continue;
-                }
-            }
-        }
-
-        // 3. 删除线 ~~...~~
-        if i + 2 <= bytes.len() && &bytes[i..i + 2] == b"~~" {
-            if let Some(rel) = src[i + 2..].find("~~") {
-                let inner = &src[i + 2..i + 2 + rel];
-                if !inner.is_empty() {
-                    let start = out.len();
-                    out.push_str(inner);
-                    let end = out.len();
-                    spans.push(Span::new(start, end).color(c.ink_faint));
-                    i += rel + 4;
-                    continue;
-                }
-            }
-        }
-
-        // 4. 链接 [label](url)
-        if bytes[i] == b'[' {
-            if let Some(close_br) = src[i + 1..].find("](") {
-                let label_end = i + 1 + close_br;
-                let url_start = label_end + 2;
-                if let Some(close_pa) = src[url_start..].find(')') {
-                    let label = &src[i + 1..label_end];
-                    if !label.is_empty() {
+        if depth < MAX_INLINE_DEPTH {
+            // 2. 加粗 **...** 或 __...__
+            if i + 2 <= bytes.len() && (&bytes[i..i + 2] == b"**" || &bytes[i..i + 2] == b"__") {
+                let delim = &src[i..i + 2];
+                if let Some(rel) = src[i + 2..].find(delim) {
+                    let inner = &src[i + 2..i + 2 + rel];
+                    if !inner.is_empty() && !inner.starts_with(' ') {
                         let start = out.len();
-                        out.push_str(label);
+                        let (plain, mut sub_spans) = parse_inline_depth(inner, c, depth + 1);
+                        out.push_str(&plain);
                         let end = out.len();
-                        let mut sp = Span::new(start, end).color(c.accent);
-                        sp.underline = Some(c.accent.alpha(0.65));
-                        spans.push(sp);
-                        i = url_start + close_pa + 1;
+                        spans.push(Span::new(start, end).bold().color(c.ink));
+                        for sp in &mut sub_spans {
+                            sp.start += start as u32;
+                            sp.end += start as u32;
+                        }
+                        spans.extend(sub_spans);
+                        i += rel + 4;
                         continue;
                     }
                 }
             }
-        }
 
-        // 5. 斜体 *...*（避免把单独的 `* ` 当斜体，也避免误伤下划线变量名）
-        if bytes[i] == b'*' && (i + 1 >= bytes.len() || bytes[i + 1] != b'*') {
-            if let Some(rel) = src[i + 1..].find('*') {
-                let inner = &src[i + 1..i + 1 + rel];
-                if !inner.is_empty() && !inner.starts_with(' ') && !inner.ends_with(' ') {
-                    let start = out.len();
-                    out.push_str(inner);
-                    let end = out.len();
-                    spans.push(Span::new(start, end).italic().color(c.ink));
-                    i += rel + 2;
-                    continue;
+            // 3. 删除线 ~~...~~
+            if i + 2 <= bytes.len() && &bytes[i..i + 2] == b"~~" {
+                if let Some(rel) = src[i + 2..].find("~~") {
+                    let inner = &src[i + 2..i + 2 + rel];
+                    if !inner.is_empty() {
+                        let start = out.len();
+                        let (plain, mut sub_spans) = parse_inline_depth(inner, c, depth + 1);
+                        out.push_str(&plain);
+                        let end = out.len();
+                        spans.push(Span::new(start, end).color(c.ink_faint));
+                        for sp in &mut sub_spans {
+                            sp.start += start as u32;
+                            sp.end += start as u32;
+                        }
+                        spans.extend(sub_spans);
+                        i += rel + 4;
+                        continue;
+                    }
+                }
+            }
+
+            // 4. 链接 [label](url)
+            if bytes[i] == b'[' {
+                if let Some(close_br) = src[i + 1..].find("](") {
+                    let label_end = i + 1 + close_br;
+                    let url_start = label_end + 2;
+                    if let Some(close_pa) = src[url_start..].find(')') {
+                        let label = &src[i + 1..label_end];
+                        if !label.is_empty() {
+                            let start = out.len();
+                            let (plain, mut sub_spans) = parse_inline_depth(label, c, depth + 1);
+                            out.push_str(&plain);
+                            let end = out.len();
+                            let mut sp = Span::new(start, end).color(c.accent);
+                            sp.underline = Some(c.accent.alpha(0.65));
+                            spans.push(sp);
+                            for sub in &mut sub_spans {
+                                sub.start += start as u32;
+                                sub.end += start as u32;
+                            }
+                            spans.extend(sub_spans);
+                            i = url_start + close_pa + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            // 5. 斜体 *...*（避免把单独的 `* ` 当斜体，也避免误伤下划线变量名）
+            if bytes[i] == b'*' && (i + 1 >= bytes.len() || bytes[i + 1] != b'*') {
+                if let Some(rel) = src[i + 1..].find('*') {
+                    let inner = &src[i + 1..i + 1 + rel];
+                    if !inner.is_empty() && !inner.starts_with(' ') && !inner.ends_with(' ') {
+                        let start = out.len();
+                        let (plain, mut sub_spans) = parse_inline_depth(inner, c, depth + 1);
+                        out.push_str(&plain);
+                        let end = out.len();
+                        spans.push(Span::new(start, end).italic().color(c.ink));
+                        for sp in &mut sub_spans {
+                            sp.start += start as u32;
+                            sp.end += start as u32;
+                        }
+                        spans.extend(sub_spans);
+                        i += rel + 2;
+                        continue;
+                    }
                 }
             }
         }
@@ -118,7 +144,7 @@ pub fn parse_inline(src: &str, c: &Palette) -> (String, Vec<Span>) {
     (out, spans)
 }
 
-fn rich_line(src: &str, font: TextStyle, color: rune::Color, c: &Palette) -> El {
+pub(crate) fn rich_line(src: &str, font: TextStyle, color: rune::Color, c: &Palette) -> El {
     let (plain, spans) = parse_inline(src, c);
     let t = text(plain).font(font).color(color).w_full().wrap().selectable(true);
     if spans.is_empty() { t } else { t.spans(spans) }
@@ -163,7 +189,7 @@ fn is_ordered_item(line: &str) -> Option<(&str, &str)> {
     }
 }
 
-fn render_table(headers: &[String], rows: &[Vec<String>], key_prefix: &str, c: &Palette) -> El {
+pub(crate) fn render_table(headers: &[String], rows: &[Vec<String>], key_prefix: &str, c: &Palette) -> El {
     let col_count = headers
         .len()
         .max(rows.iter().map(|r| r.len()).max().unwrap_or(0))
@@ -467,5 +493,16 @@ mod tests {
         let _el = render_markdown(md, "test", &c);
         assert!(is_table_sep_line("| --- | :---: | ---: |"));
         assert_eq!(split_table_row("| A | B | C |"), vec!["A", "B", "C"]);
+    }
+
+    #[test]
+    fn nested_inline_in_link_strike_and_italic() {
+        let c = Palette::of(ThemeKind::Frosted);
+        let (plain, spans) = parse_inline("[查看 `main.rs`](https://example.com) ~~旧 `api`~~ *含 `code`*", &c);
+        assert_eq!(plain, "查看 main.rs 旧 api 含 code");
+        assert!(!plain.contains('`'));
+        assert!(spans.iter().any(|s| s.mono));
+        assert!(spans.iter().any(|s| s.underline.is_some()));
+        assert!(spans.iter().any(|s| s.italic));
     }
 }

@@ -355,6 +355,7 @@ struct TabChip: View {
             .buttonStyle(.plain)
             .foregroundStyle(.secondary)
             .opacity(hovering || isSelected ? 1 : 0)
+            .allowsHitTesting(isSelected || hovering)
             .accessibilityLabel("关闭标签页")
         }
         .padding(.leading, 10)

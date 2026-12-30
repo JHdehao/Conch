@@ -125,9 +125,12 @@ enum JavaScriptRunner {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         if offlineRules == nil {
-            offlineRules = try? await WKContentRuleListStore.default().compileContentRuleList(
+            guard let rules = try await WKContentRuleListStore.default().compileContentRuleList(
                 forIdentifier: "conch-javascript-offline",
-                encodedContentRuleList: #"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}}]"#)
+                encodedContentRuleList: #"[{"trigger":{"url-filter":".*"},"action":{"type":"block"}}]"#) else {
+                throw ScriptToolbox.ToolError("无法启用离线断网规则，已拒绝执行 JavaScript")
+            }
+            offlineRules = rules
         }
         if let offlineRules { configuration.userContentController.add(offlineRules) }
         let webView = WKWebView(frame: .zero, configuration: configuration)

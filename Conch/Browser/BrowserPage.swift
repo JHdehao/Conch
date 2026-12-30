@@ -101,10 +101,10 @@ final class BrowserPage: Identifiable {
         return String(localized: "新标签页")
     }
 
-    /// The address as people read it, with non-ASCII characters decoded.
+    /// The address as people read it；保留原始 percent-encoding，避免把 %2F/%26/%23/%20 等转义解码后再提交破坏 URL 结构。
     var readableAddress: String {
         guard let url, !isBlank else { return "" }
-        return url.absoluteString.removingPercentEncoding ?? url.absoluteString
+        return url.absoluteString
     }
 
     var isBlank: Bool { url == nil || url?.absoluteString == "about:blank" }
@@ -403,8 +403,14 @@ private final class BrowserDelegate: NSObject, WKNavigationDelegate, WKUIDelegat
     @MainActor
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard let url = action.request.url, let scheme = url.scheme?.lowercased() else { return .allow }
-        if ["http", "https", "about", "data", "blob", "file"].contains(scheme) { return .allow }
-        // tel:, mailto:, App links and the like belong to the system.
+        // 只放行网页与内联导航；data:/blob: 仅允许子框架内容，file: 不允许外部页面跳转。
+        if ["http", "https", "about"].contains(scheme) { return .allow }
+        if ["data", "blob"].contains(scheme) {
+            return action.targetFrame?.isMainFrame == false ? .allow : .cancel
+        }
+        if scheme == "file" { return .cancel }
+        // tel:, mailto:, App links 等外部 scheme 仅允许主框架里的用户点击触发，阻止脚本/子框架静默拉起。
+        guard action.targetFrame?.isMainFrame == true, action.navigationType == .linkActivated else { return .cancel }
         #if os(iOS)
         await UIApplication.shared.open(url)
         #else

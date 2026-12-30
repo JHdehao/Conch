@@ -192,6 +192,7 @@ enum AgentScripts {
     [[conch-image:/path]] 图 | [[conch-video:/path]] 视频 | [[conch-audio:/path]] 音频
     [[conch-3d:/path.glb]] / [[conch-sculta:/path.sculta]] 3D（旧 conch-forma 也可）
     [[conch-html:/path.html]] 网页（直传原文件，支持CDN与全屏交互，勿贴大HTML或阉割版）
+    [[conch-doc:/path]] 文档(pdf/docx/pptx/xlsx)
     极短片段（表格/SVG）可写裸HTML（勿用```）。回复简洁。
     """
 
@@ -435,7 +436,7 @@ enum AgentScripts {
         \(launch)
         echo $pid > "$d/pid"
         # What another device or a relaunched app reads to find this run (AgentScripts.listRuns).
-        printf '{"runDir":"%s","kind":"%s","cwd":"%s","title":"%s","sessionId":"%s","started":%s,"pid":%s}\n' "$d" "\(run.kind.rawValue)" "\(jsonBody(run.cwd))" "\(jsonBody(cleanTitle))" "\(jsonBody(metaSession))" "$(date +%s)" "$pid" > "$d/meta.json"
+        printf '{"runDir":"%s","kind":"%s","cwd":"%s","title":"%s","sessionId":"%s","started":%s,"pid":%s}\n' "$d" \(ShellQuoting.quote(run.kind.rawValue)) \(ShellQuoting.quote(jsonBody(run.cwd))) \(ShellQuoting.quote(jsonBody(cleanTitle))) \(ShellQuoting.quote(jsonBody(metaSession))) "$(date +%s)" "$pid" > "$d/meta.json"
         touch "$d/seen"
         idle=""
         if [ -n "$hold" ]; then
@@ -467,7 +468,7 @@ enum AgentScripts {
         """
 
         return """
-        cd \(path(run.cwd)) || { echo "@@ERROR 找不到目录 \(run.cwd.replacingOccurrences(of: "\"", with: ""))"; exit 1; }
+        cd \(path(run.cwd)) || { echo \(ShellQuoting.quote("@@ERROR 找不到目录 " + run.cwd)); exit 1; }
         command -v \(run.kind.command) >/dev/null 2>&1 || { echo "@@MISSING"; exit 127; }
         \(conflictCheck)
         # Runs nobody came back for (Conch was gone when they ended), after two days.

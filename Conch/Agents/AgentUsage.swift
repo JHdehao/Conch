@@ -810,6 +810,7 @@ final class AgentUsageStore {
         import path from "node:path";
         import os from "node:os";
         const sid = process.env.CONCH_SID || "";
+        const safeSid = (typeof sid === "string" && /^[A-Za-z0-9._-]+$/.test(sid) && !sid.includes("..")) ? sid : "";
         const force = process.env.CONCH_FORCE === "1";
         const home = os.homedir();
         const panelDir = path.join(home, ".gemini/config/plugins/obsidian-prism/vendor/pulse-dashboard/sidecars/panel");
@@ -831,11 +832,11 @@ final class AgentUsageStore {
           } catch {}
         }
         let savedStats = null;
-        if (sid) {
+        if (safeSid) {
           const histRoot = path.join(dataDir, "history-v1");
           try {
             for (const acc of fs.readdirSync(histRoot)) {
-              const f = path.join(histRoot, acc, sid + ".json");
+              const f = path.join(histRoot, acc, safeSid + ".json");
               if (fs.existsSync(f)) {
                 const j = JSON.parse(fs.readFileSync(f, "utf8"));
                 if (j?.metrics?.transcriptStats?.totalTokens > 0) { savedStats = j.metrics.transcriptStats; break; }
@@ -848,9 +849,9 @@ final class AgentUsageStore {
         // CLI/ACP runs append every step to ~/.gemini/antigravity/brain/<sid>/.system_generated/logs/,
         // while GetCascadeTrajectory often stays stuck on the initial few steps.
         let liveTranscript = null;
-        if (sid) {
+        if (safeSid) {
           try {
-            const logsDir = path.join(home, ".gemini/antigravity/brain", sid, ".system_generated/logs");
+            const logsDir = path.join(home, ".gemini/antigravity/brain", safeSid, ".system_generated/logs");
             const fullPath = path.join(logsDir, "transcript_full.jsonl");
             const compactPath = path.join(logsDir, "transcript.jsonl");
             let tp = null;

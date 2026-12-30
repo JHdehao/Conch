@@ -80,7 +80,10 @@ private struct SelectableTextView: UIViewRepresentable {
 
         /// Web links open in the built-in browser instead of Safari.
         func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
-            guard case .link(let url) = textItem.content, url.isWebLink else { return defaultAction }
+            guard case .link(let url) = textItem.content else { return defaultAction }
+            let scheme = url.scheme?.lowercased() ?? ""
+            guard ["http", "https", "mailto"].contains(scheme) else { return UIAction { _ in } }
+            guard url.isWebLink else { return defaultAction }
             return UIAction { _ in NotificationCenter.default.post(name: .conchOpenLink, object: url) }
         }
 

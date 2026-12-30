@@ -10,8 +10,15 @@ final class AgentConversation: Identifiable {
     let kind: AgentKind
     var cwd: String
     var sessionID: String? {
+        willSet {
+            guard let old = sessionID, !old.isEmpty, old != newValue else { return }
+            // 切换前先把草稿归到旧会话名下，避免 didSet 把它写到新 sessionID。
+            Self.storeDraft(draft, hostID: target.hostID, kind: kind, sessionID: old)
+        }
         didSet {
-            if sessionID != oldValue, !draft.isEmpty { saveDraft() }
+            guard sessionID != oldValue, !draft.isEmpty else { return }
+            // 只有刚从「无会话」拿到 id 时，当前草稿才属于新会话。
+            if oldValue == nil || oldValue?.isEmpty == true { saveDraft() }
         }
     }
     var model: String?
@@ -161,8 +168,6 @@ final class AgentConversation: Identifiable {
                 cacheReadTokens: liveMetrics?.cacheReadTokens ?? 0,
                 totalInputTokens: liveMetrics?.totalInputTokens ?? 0,
                 outputTokens: liveMetrics?.outputTokens ?? 0,
-                latestCacheReadTokens: liveMetrics?.latestCacheReadTokens ?? 0,
-                latestInputTokens: liveMetrics?.latestInputTokens ?? 0,
                 turns: turnCount,
                 model: model,
                 updatedAt: .now
@@ -186,8 +191,6 @@ final class AgentConversation: Identifiable {
         m.cacheReadTokens = saved.cacheReadTokens
         m.totalInputTokens = saved.totalInputTokens
         m.outputTokens = saved.outputTokens
-        m.latestCacheReadTokens = saved.latestCacheReadTokens ?? 0
-        m.latestInputTokens = saved.latestInputTokens ?? 0
         if !m.isEmpty { liveMetrics = m }
     }
 
@@ -400,11 +403,6 @@ final class AgentConversation: Identifiable {
 
     private static let draftStoreKey = "agent.drafts.v1"
 
-    private var draftStorageKey: String? {
-        guard let sid = sessionID, !sid.isEmpty else { return nil }
-        return Self.draftKey(hostID: target.hostID, kind: kind, sessionID: sid)
-    }
-
     private static func draftKey(hostID: UUID, kind: AgentKind, sessionID: String) -> String {
         "\(hostID.uuidString):\(kind.rawValue):\(sessionID)"
     }
@@ -417,13 +415,14 @@ final class AgentConversation: Identifiable {
         return map[draftKey(hostID: hostID, kind: kind, sessionID: sessionID)] ?? ""
     }
 
-    private func saveDraft() {
-        guard let key = draftStorageKey else { return }
-        var map = (UserDefaults.standard.dictionary(forKey: Self.draftStoreKey) as? [String: String]) ?? [:]
-        if draft.isEmpty {
+    private static func storeDraft(_ text: String, hostID: UUID, kind: AgentKind, sessionID: String) {
+        guard !sessionID.isEmpty else { return }
+        let key = draftKey(hostID: hostID, kind: kind, sessionID: sessionID)
+        var map = (UserDefaults.standard.dictionary(forKey: draftStoreKey) as? [String: String]) ?? [:]
+        if text.isEmpty {
             guard map.removeValue(forKey: key) != nil else { return }
         } else {
-            map[key] = draft
+            map[key] = text
             if map.count > 50 {
                 // 防止草稿字典无限增长：超限时清理多余条目（保留当前这条）。
                 for k in map.keys where k != key {
@@ -432,7 +431,12 @@ final class AgentConversation: Identifiable {
                 }
             }
         }
-        UserDefaults.standard.set(map, forKey: Self.draftStoreKey)
+        UserDefaults.standard.set(map, forKey: draftStoreKey)
+    }
+
+    private func saveDraft() {
+        guard let sid = sessionID, !sid.isEmpty else { return }
+        Self.storeDraft(draft, hostID: target.hostID, kind: kind, sessionID: sid)
     }
 
     // MARK: Sending
@@ -658,30 +662,59 @@ final class AgentConversation: Identifiable {
     // MARK: Decisions
 
     func answer(_ decision: AgentDecision, with answer: AgentDecisionAnswer) {
+        let wasPending = decisions.contains { $0.id == decision.id }
         decisions.removeAll { $0.id == decision.id }
         #if os(iOS)
         AgentNotifier.resolved(decision.id)
         #endif
         lastActivity = .now
+        var addedTool: String?
+        var priorMode: AgentMode?
         if case .approval(let approval) = decision.kind {
             if case .allow(true) = answer, let tool = approval.toolName, !allowedTools.contains(tool) {
                 allowedTools.append(tool)
+                addedTool = tool
             }
-            if approval.isPlan, case .allow = answer, mode == .claudePlan { mode = .claudeDefault }
+            if approval.isPlan, case .allow = answer, mode == .claudePlan {
+                priorMode = mode
+                mode = .claudeDefault
+            }
         }
-        respond(to: decision, with: answer)
+        respond(to: decision, with: answer) { [weak self] in
+            guard let self else { return }
+            if let addedTool { self.allowedTools.removeAll { $0 == addedTool } }
+            if let priorMode { self.mode = priorMode }
+            if wasPending, !self.decisions.contains(where: { $0.id == decision.id }) {
+                self.decisions.insert(decision, at: 0)
+                #if os(iOS)
+                AgentNotifier.decision(decision, conversation: self)
+                #endif
+            }
+            self.items.append(AgentItem(id: "decision-failed-\(decision.id)",
+                                        kind: .notice(String(localized: "权限回复没有送到 \(self.kind.label)，请重试。"), isError: true)))
+        }
     }
 
-    func respond(to decision: AgentDecision, with answer: AgentDecisionAnswer) {
+    func respond(to decision: AgentDecision, with answer: AgentDecisionAnswer,
+                 onFailure: (@MainActor () -> Void)? = nil) {
+        let lines: [String]
         if let codexSession {
             codexSession.answer(decision, with: answer)
-            writeInput(codexSession.drainOutbox())
+            lines = codexSession.drainOutbox()
         } else if let agySession {
             agySession.answer(decision, with: answer)
-            writeInput(agySession.drainOutbox())
+            lines = agySession.drainOutbox()
         } else if kind == .claude {
-            writeInput([ClaudeStreamParser.reply(to: decision, with: answer)])
+            lines = [ClaudeStreamParser.reply(to: decision, with: answer)]
+        } else {
+            onFailure?()
+            return
         }
+        guard !lines.isEmpty else {
+            onFailure?()
+            return
+        }
+        writeInput(lines, onFailure: onFailure)
     }
 
     // MARK: Model & effort preferences
@@ -970,8 +1003,6 @@ struct SavedAgentMetrics: Codable, Equatable {
     var cacheReadTokens: Int
     var totalInputTokens: Int
     var outputTokens: Int
-    var latestCacheReadTokens: Int? = nil
-    var latestInputTokens: Int? = nil
     var turns: Int
     var model: String?
     var updatedAt: Date

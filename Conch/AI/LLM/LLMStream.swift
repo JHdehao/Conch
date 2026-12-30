@@ -440,7 +440,14 @@ private final class StreamAssembler {
         }
         for call in delta["tool_calls"]?.array ?? [] {
             // Pieces of one call share its index; a service that leaves it out sends each call whole.
-            let index = call["index"]?.int ?? calls.count
+            let index: Int
+            if let raw = call["index"]?.int {
+                guard (0..<256).contains(raw) else { continue }
+                index = raw
+            } else {
+                index = calls.count
+            }
+            guard index < 256 else { continue }
             while calls.count <= index { calls.append(("", "", "")) }
             if let id = call["id"]?.string, !id.isEmpty { calls[index].id = id }
             if let name = call["function"]?["name"]?.string, !name.isEmpty { calls[index].name = name }

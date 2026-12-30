@@ -157,7 +157,8 @@ struct QuestionsCard: View {
             index = questions.firstIndex { !isAnswered($0) } ?? index
             return
         }
-        answer(.answers(Dictionary(uniqueKeysWithValues: questions.map { ($0.id, values(for: $0)) })))
+        answer(.answers(Dictionary(questions.map { ($0.id, values(for: $0)) },
+                                    uniquingKeysWith: { _, latest in latest })))
     }
 }
 

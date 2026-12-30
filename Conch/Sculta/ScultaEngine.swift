@@ -1,5 +1,5 @@
-// Sculta CAD engine bridge (GPL-3.0-or-later; optional engine gated by CONCH_SCULTA).
-#if os(iOS) && CONCH_SCULTA
+// Migrated from forma-ios (now Sculta; GPL-3.0-or-later).
+#if os(iOS)
 import Foundation
 import UIKit
 
@@ -37,27 +37,109 @@ struct ScultaObservation: Decodable {
     var text: String
 }
 
-/// 一个 eval 会话。引擎内部是 thread_local 单例，所以固定在同一线程（主线程）调用。
+private final class ScultaWorkerResult<T>: @unchecked Sendable {
+    var value: Result<T, Error>?
+}
+
+/// Rust 核心依赖 thread_local 单例，所有 FFI 必须固定在同一个专属后台线程上串行执行。
+private final class ScultaWorker: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var tasks: [() -> Void] = []
+    private var stopping = false
+    private var thread: Thread?
+
+    init() {
+        let t = Thread { [weak self] in self?.loop() }
+        t.name = "com.tj.conch.sculta-engine"
+        t.qualityOfService = .userInitiated
+        thread = t
+        t.start()
+    }
+
+    deinit { stop() }
+
+    private func loop() {
+        condition.lock()
+        while true {
+            while tasks.isEmpty && !stopping { condition.wait() }
+            if stopping && tasks.isEmpty {
+                condition.unlock()
+                return
+            }
+            let task = tasks.removeFirst()
+            condition.unlock()
+            task()
+            condition.lock()
+        }
+    }
+
+    func run<T>(_ body: @escaping () throws -> T) throws -> T {
+        if let t = thread, Thread.current === t {
+            return try body()
+        }
+        let box = ScultaWorkerResult<T>()
+        let semaphore = DispatchSemaphore(value: 0)
+        condition.lock()
+        if stopping {
+            condition.unlock()
+            throw ScultaError.message("Sculta 引擎线程已停止")
+        }
+        tasks.append {
+            box.value = Result { try body() }
+            semaphore.signal()
+        }
+        condition.signal()
+        condition.unlock()
+        semaphore.wait()
+        guard let result = box.value else { throw ScultaError.message("Sculta 引擎调用未返回结果") }
+        return try result.get()
+    }
+
+    func stop() {
+        condition.lock()
+        if !stopping {
+            stopping = true
+            condition.broadcast()
+        }
+        condition.unlock()
+    }
+}
+
+/// 一个 eval 会话。所有 FFI 经专属后台线程串行执行。
 final class ScultaEngine {
     private let id: UInt32
+    private let worker: ScultaWorker
     private(set) var lastObservation: String = ""
     private(set) var lastObservationJSON: String = ""
 
-    init() { id = sculta_session_new() }
-    deinit { sculta_session_free(id) }
+    init() {
+        let worker = ScultaWorker()
+        self.worker = worker
+        self.id = (try? worker.run { sculta_session_new() }) ?? 0
+    }
+
+    deinit {
+        let sessionID = id
+        try? worker.run { sculta_session_free(sessionID) }
+        worker.stop()
+    }
 
     /// 执行 Sculta-Pipe 脚本，返回人类可读的文本观察（或抛错）
     @discardableResult
     func eval(_ script: String, strict: Bool = true, resetFirst: Bool = false) throws -> String {
-        if resetFirst { _ = try? tx("reset") }
-        // 让脚本里的 `load("foo.glb")` 直接解析共享文件夹里的资产
-        _ = FileManager.default.changeCurrentDirectoryPath(SharedFolder.url.path)
         let bytes = Array(script.utf8)
-        let raw: String = bytes.withUnsafeBufferPointer { buf in
-            _ = sculta_session_eval(id, buf.baseAddress, buf.count, 0, strict ? 1 : 0)
-            return consumeResult()
+        let sessionID = id
+        let raw: String = try worker.run {
+            if resetFirst { _ = try? Self.txRaw(sessionID, "reset") }
+            // 让脚本里的 `load("foo.glb")` 直接解析共享文件夹里的资产
+            _ = FileManager.default.changeCurrentDirectoryPath(SharedFolder.url.path)
+            let raw = bytes.withUnsafeBufferPointer { buf -> String in
+                _ = sculta_session_eval(sessionID, buf.baseAddress, buf.count, 0, strict ? 1 : 0)
+                return Self.consumeResult()
+            }
+            try Self.checkErr()
+            return raw
         }
-        try checkErr()
         lastObservationJSON = raw
         if let obs = decodeObservation(raw) {
             if !obs.ok { throw ScultaError.message(obs.text) }
@@ -72,39 +154,39 @@ final class ScultaEngine {
     func export(format: String, part: String? = nil, size: UInt32 = 1024) throws -> Data {
         let ext = Array(format.lowercased().utf8)
         let p = Array((part ?? "").utf8)
-        let data: Data = ext.withUnsafeBufferPointer { e in
-            p.withUnsafeBufferPointer { pb in
-                _ = sculta_session_export(id, e.baseAddress, e.count, pb.baseAddress, pb.count, size)
-                let n = Int(sculta_result_len())
-                let ptr = sculta_result_ptr()
-                return ptr.map { Data(bytes: $0, count: n) } ?? Data()
-            }
+        let sessionID = id
+        return try worker.run {
+            _ = sculta_session_export(sessionID, ext, ext.count, p, p.count, size)
+            let n = Int(sculta_result_len())
+            let ptr = sculta_result_ptr()
+            let data = (n > 0 ? ptr.map { Data(bytes: $0, count: n) } : nil) ?? Data()
+            try Self.checkErr()
+            return data
         }
-        try checkErr()
-        return data
     }
 
     func inspect() throws -> String {
-        _ = sculta_session_inspect(id)
-        let raw = consumeResult(); try checkErr()
+        let sessionID = id
+        let raw: String = try worker.run {
+            _ = sculta_session_inspect(sessionID)
+            let raw = Self.consumeResult()
+            try Self.checkErr()
+            return raw
+        }
         return decodeObservation(raw)?.text ?? raw
     }
 
     @discardableResult
     func tx(_ action: String, tag: String = "") throws -> String {
-        let a = Array(action.utf8), t = Array(tag.utf8)
-        let s: String = a.withUnsafeBufferPointer { ab in
-            t.withUnsafeBufferPointer { tb in
-                _ = sculta_session_tx(id, ab.baseAddress, ab.count, tb.baseAddress, tb.count)
-                return consumeResult()
-            }
-        }
-        try checkErr(); return s
+        let sessionID = id
+        return try worker.run { try Self.txRaw(sessionID, action, tag: tag) }
     }
 
     func spec() -> String {
-        _ = sculta_spec(0, 0)
-        return consumeResult()
+        (try? worker.run {
+            _ = sculta_spec(0, 0)
+            return Self.consumeResult()
+        }) ?? ""
     }
 
     /// Tier-1 进阶语法按需加载（与 sculta-lang/src/lib.rs spec_topic 对齐）
@@ -148,11 +230,13 @@ final class ScultaEngine {
 
     func invariants(part: String? = nil) throws -> String {
         let p = Array((part ?? "").utf8)
-        let s: String = p.withUnsafeBufferPointer { pb in
-            _ = sculta_session_invariants(id, pb.baseAddress, pb.count)
-            return consumeResult()
+        let sessionID = id
+        return try worker.run {
+            _ = sculta_session_invariants(sessionID, p, p.count)
+            let s = Self.consumeResult()
+            try Self.checkErr()
+            return s
         }
-        try checkErr(); return s
     }
 
     /// 渲染四视图或裁出单象限特写视图（front / right / top / iso），供 VLM 视觉自审。
@@ -187,51 +271,27 @@ final class ScultaEngine {
         return try? JSONDecoder().decode(ScultaObservation.self, from: data)
     }
 
-    private func consumeResult() -> String {
+    private static func txRaw(_ id: UInt32, _ action: String, tag: String = "") throws -> String {
+        let a = Array(action.utf8), t = Array(tag.utf8)
+        let s: String = a.withUnsafeBufferPointer { ab in
+            t.withUnsafeBufferPointer { tb in
+                _ = sculta_session_tx(id, ab.baseAddress, ab.count, tb.baseAddress, tb.count)
+                return consumeResult()
+            }
+        }
+        try checkErr()
+        return s
+    }
+
+    private static func consumeResult() -> String {
         let n = Int(sculta_result_len())
         guard n > 0, let p = sculta_result_ptr() else { return "" }
         return String(decoding: UnsafeBufferPointer(start: p, count: n), as: UTF8.self)
     }
 
-    private func checkErr() throws {
+    private static func checkErr() throws {
         if sculta_result_is_err() != 0 { throw ScultaError.message(consumeResult()) }
     }
 }
 
-#elseif os(iOS)
-import Foundation
-
-enum ScultaError: LocalizedError {
-    case message(String)
-    var errorDescription: String? { if case let .message(m) = self { return m }; return nil }
-}
-
-final class ScultaEngine {
-    private(set) var lastObservation: String = ""
-    private(set) var lastObservationJSON: String = ""
-
-    private static let unavailable = ScultaError.message("此开源构建未包含 Sculta 参数化 CAD 内核。")
-
-    @discardableResult
-    func eval(_ script: String, strict: Bool = true, resetFirst: Bool = false) throws -> String {
-        throw Self.unavailable
-    }
-
-    func export(format: String, part: String? = nil, size: UInt32 = 1024) throws -> Data {
-        throw Self.unavailable
-    }
-
-    func inspect() throws -> String { throw Self.unavailable }
-
-    @discardableResult
-    func tx(_ action: String, tag: String = "") throws -> String { throw Self.unavailable }
-
-    func spec() -> String { "此开源构建未包含 Sculta CAD 内核。" }
-
-    static func specTopic(_ topic: String) -> String { "此开源构建未包含 Sculta CAD 内核。" }
-
-    func invariants(part: String? = nil) throws -> String { throw Self.unavailable }
-
-    func renderViewPNG(view: String = "quad", size: UInt32 = 768) throws -> Data { throw Self.unavailable }
-}
 #endif

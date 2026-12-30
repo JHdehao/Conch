@@ -485,6 +485,8 @@ struct AgyStreamParser: AgentLineParser {
     private var liveTextID: String?
     private var segmentCounter = 0
     private var acpTools: [String: AgentTool] = [:]
+    /// 本轮主 prompt 是否已开始产生 session/update（设置类辅助请求出错不应结束整轮）。
+    private var promptActive = false
 
     mutating func consume(_ line: String) -> [AgentUpdate] {
         guard let event = JSONValue.parse(line) else { return [] }
@@ -548,6 +550,7 @@ struct AgyStreamParser: AgentLineParser {
             }
             switch update["sessionUpdate"]?.string {
             case "user_message_chunk":
+                promptActive = true
                 liveThoughtID = nil
                 liveThought = ""
                 liveTextID = nil
@@ -556,6 +559,7 @@ struct AgyStreamParser: AgentLineParser {
                     liveUser += piece
                 }
             case "agent_thought_chunk":
+                promptActive = true
                 updates += flushUserIfNeeded()
                 liveTextID = nil
                 liveText = ""
@@ -570,6 +574,7 @@ struct AgyStreamParser: AgentLineParser {
                     updates.append(.upsert(AgentItem(id: id, kind: .thinking(shown))))
                 }
             case "agent_message_chunk":
+                promptActive = true
                 updates += flushUserIfNeeded()
                 liveThoughtID = nil
                 liveThought = ""
@@ -584,6 +589,7 @@ struct AgyStreamParser: AgentLineParser {
                     updates.append(.upsert(AgentItem(id: id, kind: .text(shown))))
                 }
             case "tool_call", "tool_call_update":
+                promptActive = true
                 updates += flushUserIfNeeded()
                 liveThoughtID = nil
                 liveThought = ""
@@ -619,6 +625,7 @@ struct AgyStreamParser: AgentLineParser {
             return updates
         }
         if let result = message["result"], result["stopReason"]?.string != nil {
+            promptActive = false
             updates += flushUserIfNeeded()
             liveThoughtID = nil
             liveThought = ""
@@ -628,8 +635,19 @@ struct AgyStreamParser: AgentLineParser {
             return updates
         }
         if id >= 10, let errMessage {
-            updates += flushUserIfNeeded()
-            updates.append(.finished(summary: nil, error: errMessage))
+            if promptActive {
+                promptActive = false
+                updates += flushUserIfNeeded()
+                liveThoughtID = nil
+                liveThought = ""
+                liveTextID = nil
+                liveText = ""
+                updates.append(.finished(summary: nil, error: errMessage))
+            } else {
+                // 设置/辅助请求的错误不终止整轮，只在时间线提示。
+                updates.append(.upsert(AgentItem(id: "\(textID)-agy-rpc-\(id)",
+                                                  kind: .notice(errMessage, isError: true))))
+            }
         }
         return updates
     }
@@ -721,7 +739,7 @@ struct DshTextParser: AgentLineParser {
     mutating func finish() -> [AgentUpdate] {
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return [.finished(summary: nil, error: nil)] }
-        guard let split = body.range(of: "\n\n", options: .backwards) else {
+        guard let split = body.range(of: "\n\n") else {
             // 没有空行：退一步，找第一行含中文的作为正文起点
             let lines = body.split(separator: "\n", omittingEmptySubsequences: false)
             if let index = lines.firstIndex(where: { $0.unicodeScalars.contains { (0x4E00...0x9FFF).contains($0.value) } }) {

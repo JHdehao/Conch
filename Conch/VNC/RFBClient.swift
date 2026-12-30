@@ -239,7 +239,7 @@ final class RFBClient: @unchecked Sendable {
         let nameLength = Int(try reader.u32())
         let name = String(decoding: try reader.bytes(min(nameLength, 1 << 16)), as: UTF8.self)
         if nameLength > 1 << 16 { try reader.skip(nameLength - (1 << 16)) }
-        resize(w, h)
+        try resize(w, h)
         events.connected(RFBServerInfo(width: w, height: h, name: name))
 
         // 32 bpp, depth 24, little-endian true colour, red/green/blue in bits 16/8/0.
@@ -286,7 +286,7 @@ final class RFBClient: @unchecked Sendable {
         let challengeLength = Int(try reader.u16())
         let serverRandom = try mine.decrypt(try reader.bytes(challengeLength))
         guard serverRandom.count == randomLength else { throw RFBError.protocolViolation("RSA-AES challenge") }
-        let clientRandom = crypto.random(randomLength)
+        let clientRandom = try crypto.random(randomLength)
         let encrypted = DER.pad(try crypto.rsaEncrypt(modulus: serverModulus, exponent: serverExponent, clientRandom), to: serverLength)
         var response = Data()
         response.append(u16: UInt16(encrypted.count))
@@ -383,7 +383,10 @@ final class RFBClient: @unchecked Sendable {
 
     // MARK: Framebuffer
 
-    private func resize(_ w: Int, _ h: Int) {
+    private func resize(_ w: Int, _ h: Int) throws {
+        guard w > 0, h > 0, w <= 16384, h <= 16384, w * h <= 67_108_864 else {
+            throw RFBError.protocolViolation("framebuffer size \(w)×\(h)")
+        }
         width = w
         height = h
         pixels = [UInt32](repeating: 0xFF00_0000, count: w * h)
@@ -398,7 +401,7 @@ final class RFBClient: @unchecked Sendable {
             let w = Int(try reader.u16()), h = Int(try reader.u16())
             let encoding = try reader.s32()
             if encoding == Encoding.desktopSize.rawValue {
-                resize(w, h)
+                try resize(w, h)
                 resized = true
                 continue
             }
@@ -414,6 +417,9 @@ final class RFBClient: @unchecked Sendable {
                 }
             case Encoding.zrle.rawValue:
                 let length = Int(try reader.u32())
+                guard length <= 64 * 1024 * 1024 else {
+                    throw RFBError.protocolViolation("ZRLE length \(length)")
+                }
                 let compressed = try reader.bytes(length)
                 try pixels.withUnsafeMutableBufferPointer { buffer in
                     try zrle.decode(compressed, into: buffer.baseAddress!, stride: width, x: x, y: y, w: w, h: h)
@@ -472,7 +478,7 @@ final class RFBClient: @unchecked Sendable {
         }
         // Extended clipboard: a flags word, then either capabilities or zlib-compressed data.
         let size = Int(-Int64(length))
-        guard size >= 4 else { throw RFBError.protocolViolation("clipboard message") }
+        guard size >= 4, size <= 16 * 1024 * 1024 else { throw RFBError.protocolViolation("clipboard message") }
         let payload = try reader.bytes(size)
         let flags = UInt32(payload[0]) << 24 | UInt32(payload[1]) << 16 | UInt32(payload[2]) << 8 | UInt32(payload[3])
         if flags & Self.clipCaps != 0 {
@@ -539,7 +545,7 @@ final class RFBClient: @unchecked Sendable {
     private static func inflate(_ data: [UInt8]) -> [UInt8]? {
         var stream = ZStream()
         defer { stream.end() }
-        return try? stream.inflate(data)
+        return try? stream.inflate(data, maxOutput: 16 * 1024 * 1024)
     }
 
     // MARK: Continuous updates
@@ -663,7 +669,7 @@ struct TightDecoder {
             data = try reader.bytes(size)
         } else {
             let compressed = try reader.bytes(try Self.compactLength(reader))
-            data = try streams[Int(control & 3)].inflate(compressed)
+            data = try streams[Int(control & 3)].inflate(compressed, maxOutput: max(w * h * 4 + 4096, 65536))
             guard data.count >= size else { throw RFBError.protocolViolation("Tight data too short") }
         }
 
@@ -671,11 +677,14 @@ struct TightDecoder {
             for row in 0..<h {
                 let line = origin + row * stride, base = row * rowSize
                 if palette.count <= 2 {
+                    // Two colours: 1 bit per pixel, rows padded to a byte boundary.
                     for col in 0..<w {
-                        let bit = data[base + col >> 3] >> (7 - UInt8(col & 7)) & 1
-                        line[col] = palette[Int(bit) < palette.count ? Int(bit) : 0]
+                        let bit = Int(data[base + col >> 3] >> (7 - UInt8(col & 7)) & 1)
+                        guard bit < palette.count else { throw RFBError.protocolViolation("Tight palette index") }
+                        line[col] = palette[bit]
                     }
                 } else {
+                    // Three to 256 colours: one byte per pixel.
                     for col in 0..<w {
                         let index = Int(data[base + col])
                         guard index < palette.count else { throw RFBError.protocolViolation("Tight palette index") }
@@ -759,7 +768,7 @@ struct ZStream {
     private var stream = z_stream()
     private var started = false
 
-    mutating func inflate(_ input: [UInt8]) throws -> [UInt8] {
+    mutating func inflate(_ input: [UInt8], maxOutput: Int) throws -> [UInt8] {
         if !started {
             guard inflateInit_(&stream, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else {
                 throw RFBError.protocolViolation("zlib init")
@@ -767,7 +776,8 @@ struct ZStream {
             started = true
         }
         var output: [UInt8] = []
-        var chunk = [UInt8](repeating: 0, count: max(1 << 16, input.count * 4))
+        var chunk = [UInt8](repeating: 0, count: min(max(1 << 16, input.count * 2), 1 << 20))
+        defer { stream.next_in = nil }
         try input.withUnsafeBufferPointer { inBuffer in
             stream.next_in = UnsafeMutablePointer(mutating: inBuffer.baseAddress)
             stream.avail_in = uInt(inBuffer.count)
@@ -781,11 +791,13 @@ struct ZStream {
                     }
                     return outBuffer.count - Int(stream.avail_out)
                 }
+                guard output.count + produced <= maxOutput else {
+                    throw RFBError.protocolViolation("zlib output limit exceeded")
+                }
                 output.append(contentsOf: chunk[..<produced])
                 if produced == 0 { break }
             } while stream.avail_in > 0 || stream.avail_out == 0
         }
-        stream.next_in = nil
         return output
     }
 
@@ -801,7 +813,7 @@ struct ZRLEDecoder {
 
     mutating func decode(_ compressed: [UInt8], into fb: UnsafeMutablePointer<UInt32>, stride: Int,
                          x: Int, y: Int, w: Int, h: Int) throws {
-        let data = try stream.inflate(compressed)
+        let data = try stream.inflate(compressed, maxOutput: max(w * h * 4 + 4096, 65536))
         try data.withUnsafeBufferPointer { buffer in
             var reader = Reader(base: buffer.baseAddress!, count: buffer.count)
             var palette = [UInt32](repeating: 0, count: 128)

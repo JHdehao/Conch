@@ -131,6 +131,8 @@ final class Assistant {
     var pendingConfirmation: ConfirmationRequest?
     /// Set when this service hasn't been agreed to yet; nothing is sent meanwhile.
     private(set) var consentRequest: ConsentRequest?
+    /// 展示同意卡片时的 AIConsent.id，用于确认期间切换服务/主机时拒绝沿用旧授权。
+    @ObservationIgnored private var consentRequestID: String?
     /// Sent while busy, waiting for the current step to finish.
     private(set) var queued: [QueuedMessage] = []
     /// "Insert now" was pressed: the current step is being abandoned so the queued
@@ -223,6 +225,12 @@ final class Assistant {
     private(set) var pendingQuestions: [AgentQuestion]?
     @ObservationIgnored private var questionContinuation: CheckedContinuation<[String: [String]]?, Never>?
     @ObservationIgnored private var task: Task<Void, Never>?
+    /// 每次停止或切换对话递增：旧的 runLoop 收尾时据此跳过写回，避免污染新对话。
+    @ObservationIgnored private var runGeneration = 0
+    /// 当前回合延迟 100ms 的流式刷新任务；回合结束或停止时取消。
+    @ObservationIgnored private var flushTask: Task<Void, Never>?
+    /// 当前回合的流式缓冲区，防止旧回合的延迟刷新触碰新回合。
+    @ObservationIgnored private var activeBuffer: ReplyBuffer?
 
     var isConfigured: Bool { AIConfiguration.load() != nil }
 
@@ -256,6 +264,7 @@ final class Assistant {
             return
         }
         guard AIConsent.isGranted(config) else {
+            consentRequestID = AIConsent.id(config)
             consentRequest = ConsentRequest(service: config.provider.label, host: config.serviceHost, message: text, attachments: attachments)
             return
         }
@@ -267,7 +276,8 @@ final class Assistant {
         #if os(iOS)
         BackgroundKeeper.shared.evaluate()
         #endif
-        task = Task { await runLoop(backend) }
+        let generation = runGeneration
+        task = Task { await runLoop(backend, generation: generation) }
     }
 
     /// Files the tools can open: what the user attached, then what was handed over, in chat order.
@@ -288,12 +298,40 @@ final class Assistant {
     }
 
     func stop() {
+        stop(notify: true)
+    }
+
+    private func stop(notify: Bool) {
+        let wasWorking = isWorking
+        runGeneration += 1
         task?.cancel()
+        task = nil
+        flushTask?.cancel()
+        flushTask = nil
+        activeBuffer = nil
         if pendingConfirmation != nil {
             withdrawnConfirmation = String(localized: "确认卡片还没点，用户就按了停止；这一步没有执行（不是用户拒绝）。")
         }
         resolveConfirmation(false)
         answerQuestions(nil)
+        guard wasWorking else { return }
+        // 旧的 runLoop 会因代际变化跳过自己的收尾，这里先把共享状态复位。
+        if !queued.isEmpty {
+            unsentQueue += queued
+            queued.removeAll()
+        }
+        isWorking = false
+        isInterrupting = false
+        cancelStep = nil
+        isStreaming = false
+        liveText = nil
+        liveThinking = nil
+        streamedThinking = false
+        toolbox?.endOfTurn()
+        if notify {
+            items.append(ChatItem(kind: .notice, text: String(localized: "已停止。")))
+            saveChat()
+        }
     }
 
     /// Takes a queued message back out (to edit it, or not send it after all).
@@ -369,7 +407,16 @@ final class Assistant {
     func resolveConsent(_ granted: Bool) -> (text: String, attachments: [Attachment])? {
         guard let request = consentRequest else { return nil }
         consentRequest = nil
+        let shownID = consentRequestID
+        consentRequestID = nil
         guard granted, let config = AIConfiguration.load() else { return (request.message, request.attachments) }
+        // 用户看卡片期间服务可能被切换：只给卡片展示的那个服务/主机授权，否则按新服务重新走同意流程。
+        guard config.provider.label == request.service, config.serviceHost == request.host,
+              shownID == nil || shownID == AIConsent.id(config) else {
+            note(String(localized: "AI 服务在确认期间发生了变化，已按当前服务重新确认。"))
+            send(request.message, attachments: request.attachments)
+            return nil
+        }
         AIConsent.grant(config)
         send(request.message, attachments: request.attachments)
         return nil
@@ -432,7 +479,8 @@ final class Assistant {
 
     /// Starts a new conversation; the current one is already saved.
     func clear() {
-        stop()
+        stop(notify: false)
+        runGeneration += 1
         saveChat()
         items.removeAll()
         chatID = UUID()
@@ -442,7 +490,8 @@ final class Assistant {
 
     func open(_ summary: ChatSummary) {
         guard summary.id != chatID, let chat = ChatStore.load(summary.id) else { return }
-        stop()
+        stop(notify: false)
+        runGeneration += 1
         saveChat()
         chatID = chat.id
         resetTelemetry()
@@ -478,7 +527,8 @@ final class Assistant {
         ChatStore.delete(summary.id)
         savedChats = ChatStore.list()
         if summary.id == chatID {
-            stop()
+            stop(notify: false)
+            runGeneration += 1
             items.removeAll()
             chatID = UUID()
             resetTelemetry()
@@ -769,22 +819,28 @@ final class Assistant {
         return fresh
     }
 
-    private func runLoop(_ backend: LLMBackend) async {
+    private func runLoop(_ backend: LLMBackend, generation: Int) async {
         defer {
-            withdrawnConfirmation = nil
-            // Stopped or failed before they could go in: hand them back.
-            if !queued.isEmpty {
-                unsentQueue += queued
-                queued.removeAll()
+            if generation == runGeneration {
+                flushTask?.cancel()
+                flushTask = nil
+                activeBuffer = nil
+                withdrawnConfirmation = nil
+                // Stopped or failed before they could go in: hand them back.
+                if !queued.isEmpty {
+                    unsentQueue += queued
+                    queued.removeAll()
+                }
+                isWorking = false
+                isInterrupting = false
+                cancelStep = nil
+                task = nil
+                toolbox?.endOfTurn()
+                saveChat()
             }
-            isWorking = false
-            isInterrupting = false
-            cancelStep = nil
-            task = nil
-            toolbox?.endOfTurn()
-            saveChat()
         }
         guard let toolbox else { return }
+        withdrawnConfirmation = nil
 
         await MCPHub.shared.refreshIfNeeded()
         var resent = false
@@ -797,11 +853,18 @@ final class Assistant {
                 let turn: ModelTurn
                 let firstRow = items.count
                 let buffer = ReplyBuffer()
+                activeBuffer = buffer
                 let onDelta: ReplyHandler = { [weak self] delta in
                     guard buffer.add(delta) else { return }
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(100))
-                        self?.showStreamed(buffer)
+                    Task { @MainActor [weak self] in
+                        guard let self, self.runGeneration == generation, self.activeBuffer === buffer else { return }
+                        self.flushTask?.cancel()
+                        self.flushTask = Task { @MainActor [weak self] in
+                            try? await Task.sleep(for: .milliseconds(100))
+                            guard !Task.isCancelled, let self,
+                                  self.runGeneration == generation, self.activeBuffer === buffer else { return }
+                            self.showStreamed(buffer)
+                        }
                     }
                 }
                 let offeredTools = AgentToolbox.specs(activeGroups: activeToolGroups)
@@ -820,6 +883,7 @@ final class Assistant {
                                                tools: offeredTools, onDelta: onDelta)
                     }
                 } catch {
+                    guard generation == runGeneration else { return }
                     // What streamed in stays visible, though the history never gets it.
                     endStream(buffer, turn: nil)
                     // The connection died quietly (often an app switch): nothing reached the
@@ -836,6 +900,7 @@ final class Assistant {
                     continue
                 }
 
+                guard generation == runGeneration else { return }
                 resent = false
                 if let used = turn.contextTokens { updateContext(used) }
                 updateMetrics(from: turn, offeredToolCount: offeredTools.count)
@@ -849,7 +914,7 @@ final class Assistant {
 
                 var results: [ToolOutput] = []
                 var pending = turn.toolCalls[...]
-                while let first = pending.first, !Task.isCancelled, !isInterrupting {
+                while let first = pending.first, !Task.isCancelled, !isInterrupting, generation == runGeneration {
                     // Searches and page reads in a row run side by side; everything else one at a time.
                     let batch = AgentToolbox.runsConcurrently(first) ? pending.prefix(while: AgentToolbox.runsConcurrently) : pending.prefix(1)
                     pending = pending.dropFirst(batch.count)
@@ -882,6 +947,7 @@ final class Assistant {
                         }
                         return outputs.compactMap { $0 }
                     } }
+                    guard generation == runGeneration else { return }
                     results += outputs
                     withdrawnConfirmation = nil
                 }
@@ -895,10 +961,13 @@ final class Assistant {
                 if !Task.isCancelled { injectQueued(backend, urgent: isInterrupting) }
             }
         } catch is CancellationError {
+            guard generation == runGeneration else { return }
             items.append(ChatItem(kind: .notice, text: String(localized: "已停止。")))
         } catch let error as URLError where error.code == .cancelled {
+            guard generation == runGeneration else { return }
             items.append(ChatItem(kind: .notice, text: String(localized: "已停止。")))
         } catch {
+            guard generation == runGeneration else { return }
             items.append(ChatItem(kind: .notice, text: error.localizedDescription))
         }
     }
@@ -949,6 +1018,9 @@ final class Assistant {
     /// The request is over: the rest of what streamed in goes in, and a reply that
     /// wasn't streamed (or a service that ignored streaming) is added whole.
     private func endStream(_ buffer: ReplyBuffer, turn: ModelTurn?) {
+        flushTask?.cancel()
+        flushTask = nil
+        if activeBuffer === buffer { activeBuffer = nil }
         // Stopped (perhaps to start another chat): the last fraction of a second isn't worth showing.
         if turn != nil || !Task.isCancelled { showStreamed(buffer) } else { _ = buffer.take() }
         finishThinking()

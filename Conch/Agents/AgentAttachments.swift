@@ -126,7 +126,7 @@ extension AgentConnection {
     /// same remote path and reconnects once if the SSH link dropped.
     func download(_ attachment: Attachment) async throws -> URL {
         guard let path = attachment.remotePath else { throw AttachmentError.unreadable(attachment.name) }
-        let local = AgentFileCache.localURL(forRemotePath: path, name: attachment.name)
+        let local = AgentFileCache.localURL(forRemotePath: path, name: attachment.name, hostKey: target.hostID.uuidString)
         if FileManager.default.fileExists(atPath: local.path) { return local }
         if let existing = activeDownloads[path] {
             return try await existing.value
@@ -179,9 +179,11 @@ enum AgentFileCache {
     static var folder: URL { URL.cachesDirectory.appending(path: "AgentFiles", directoryHint: .isDirectory) }
 
     /// Stable cache location across app launches (unlike Swift's randomized `String.hashValue`).
-    static func localURL(forRemotePath path: String, name: String) -> URL {
+    /// `hostKey` 区分不同主机，避免同名远端路径互相污染缓存。
+    static func localURL(forRemotePath path: String, name: String, hostKey: String = "") -> URL {
         var h: UInt64 = 0xcbf29ce484222325
-        for byte in path.utf8 {
+        let key = hostKey.isEmpty ? path : hostKey + "\u{0}" + path
+        for byte in key.utf8 {
             h ^= UInt64(byte)
             h &*= 0x100000001b3
         }

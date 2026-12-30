@@ -153,24 +153,42 @@ final class ServerMonitor {
         start()
     }
 
-    /// Sends SIGTERM; returns the error text when it didn't work.
+    /// Sends SIGTERM after checking `/proc/$pid/comm` still matches, so a reused PID is not killed.
+    /// Returns the error text when it didn't work.
     func terminate(_ process: Process) async -> String? {
         do {
-            let output = try await connection.capture("kill \(process.pid) 2>&1 && echo @@OK", timeout: 15)
+            let pid = process.pid
+            let expected = Self.shellQuote(process.name)
+            let command = """
+            if [ ! -r /proc/\(pid)/comm ]; then echo "@@GONE"; exit 0; fi
+            comm=$(cat /proc/\(pid)/comm 2>/dev/null)
+            if [ "$comm" != \(expected) ]; then echo "@@MISMATCH"; exit 0; fi
+            kill \(pid) 2>&1 && echo @@OK || echo @@KILLFAIL
+            """
+            let output = try await connection.capture(command, timeout: 15)
             if output.contains("@@OK") { return nil }
+            if output.contains("@@GONE") { return String(localized: "进程已不存在") }
+            if output.contains("@@MISMATCH") { return String(localized: "PID 已被其他进程占用，已取消结束操作") }
             return output.trimmingCharacters(in: .whitespacesAndNewlines)
         } catch {
             return error.localizedDescription
         }
     }
 
+    private static func shellQuote(_ string: String) -> String {
+        "'" + string.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
     /// Runs 15 frames and exits: Citadel doesn't close an exec channel when its reader
     /// goes away, so a bounded run is what stops the script once the page is closed.
     /// Per-process counters persist in a temp file between runs.
     private var script: String {
-        #"""
+        let runID = UUID().uuidString.prefix(8).lowercased()
+        return #"""
         [ -r /proc/stat ] || { echo "@@UNSUPPORTED $(uname -s)"; exit 0; }
-        D="${TMPDIR:-/tmp}"; T="$D/conch-mon-\#(scratchID)"
+        D="${TMPDIR:-/tmp}"; T="$D/conch-mon-\#(scratchID)-\#(runID)"
+        trap 'rm -f "$T.cur" "$T.prev" "$T.d"' EXIT
+        trap 'exit 0' INT TERM
         find "$D" -maxdepth 1 -name 'conch-mon-*' -mmin +60 -exec rm -f {} + 2>/dev/null
         os=$(. /etc/os-release 2>/dev/null; echo "$PRETTY_NAME")
         echo "@@INFO $(getconf CLK_TCK 2>/dev/null || echo 100) $(getconf PAGESIZE 2>/dev/null || echo 4096) $(nproc 2>/dev/null || grep -c ^processor /proc/cpuinfo)|$(cat /proc/sys/kernel/hostname)|$(uname -r)|$os"
@@ -328,9 +346,11 @@ final class ServerMonitor {
             if fields[0] + fields[8] >= busiest.bytes { busiest = (name, fields[0] + fields[8]) }
         }
         networkInterface = busiest.name
-        if let last = lastNetwork, interval > 0 {
-            receiveRate = rx >= last.rx ? Double(rx - last.rx) / interval : 0
-            sendRate = tx >= last.tx ? Double(tx - last.tx) / interval : 0
+        if let last = lastNetwork, interval.isFinite, interval > 0 {
+            let rxValue = rx >= last.rx ? Double(rx - last.rx) / interval : 0
+            let txValue = tx >= last.tx ? Double(tx - last.tx) / interval : 0
+            receiveRate = rxValue.isFinite ? rxValue : 0
+            sendRate = txValue.isFinite ? txValue : 0
         }
         lastNetwork = (rx, tx)
     }
@@ -344,9 +364,11 @@ final class ServerMonitor {
             read += r
             written += w
         }
-        if let last = lastDisk, interval > 0 {
-            readRate = read >= last.read ? Double(read - last.read) * 512 / interval : 0
-            writeRate = written >= last.write ? Double(written - last.write) * 512 / interval : 0
+        if let last = lastDisk, interval.isFinite, interval > 0 {
+            let readValue = read >= last.read ? Double(read - last.read) * 512 / interval : 0
+            let writeValue = written >= last.write ? Double(written - last.write) * 512 / interval : 0
+            readRate = readValue.isFinite ? readValue : 0
+            writeRate = writeValue.isFinite ? writeValue : 0
         }
         lastDisk = (read, written)
     }
@@ -418,7 +440,10 @@ final class ServerMonitor {
                 let fields = line.split(separator: " ", maxSplits: 4)
                 guard fields.count == 5, let delta = Double(fields[0]), let pid = Int(fields[1]),
                       let pages = Int64(fields[3]) else { return nil }
-                let cpu = interval > 0 ? max(delta, 0) / (clockTicks * interval) * 100 : 0
+                let rawCPU = interval.isFinite && interval > 0 && delta.isFinite && clockTicks.isFinite && clockTicks > 0
+                    ? max(delta, 0) / (clockTicks * interval) * 100
+                    : 0
+                let cpu = rawCPU.isFinite ? rawCPU : 0
                 return Process(pid: pid, name: String(fields[4]), user: users[pid] ?? "", cpu: cpu, memory: pages * pageSize)
             }
         }

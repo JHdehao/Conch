@@ -39,8 +39,11 @@ struct AssistantView: View {
             if let request = assistant.consentRequest {
                 ConsentCard(request: request) { granted in
                     if let returned = assistant.resolveConsent(granted) {
-                        assistant.draft = returned.text
-                        assistant.draftAttachments = returned.attachments
+                        assistant.draft = [returned.text, assistant.draft].filter { !$0.isEmpty }.joined(separator: "\n")
+                        assistant.draftAttachments = returned.attachments + assistant.draftAttachments.filter { new in
+                            !returned.attachments.contains { $0.id == new.id }
+                        }
+                        inputFocused = true
                     }
                 }
                 .padding(.horizontal, 12)
@@ -607,6 +610,10 @@ private struct ChatRow: View {
                         if let path = htmlFile.remotePath {
                             InlineHTMLCard(fileURL: URL(fileURLWithPath: path))
                         }
+                    case .document(let doc):
+                        if let path = doc.remotePath {
+                            InlineDocumentCard(fileURL: URL(fileURLWithPath: path))
+                        }
                     }
                 }
             }
@@ -636,6 +643,8 @@ private struct ChatRow: View {
                 InlineModel3DCard(fileURL: item.fileURL)
             } else if InlineHTMLCard.isHTMLFile(item.fileURL) {
                 InlineHTMLCard(fileURL: item.fileURL)
+            } else if InlineDocumentCard.isDocumentFile(item.fileURL) {
+                InlineDocumentCard(fileURL: item.fileURL)
             } else {
                 HandedFileRow(url: item.fileURL)
             }

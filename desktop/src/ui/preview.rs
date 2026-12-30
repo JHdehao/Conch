@@ -49,7 +49,9 @@ pub fn render_overlay(state: &State, win_size: (f32, f32), c: &Palette) -> El {
         .w_full()
         .h_full()
         .fill(Color::srgba_u8(8, 10, 14, 238))
-        .on_press(|_st: &mut State| {})
+        .on_press(|st: &mut State| {
+            st.preview = None;
+        })
         .on_wheel(|_st: &mut State, _ev: WheelEvent, _tx: &mut Tx| true)
         .child(
             col()
@@ -120,7 +122,17 @@ fn render_image(iv: &ImageView, body_w: f32, body_h: f32, c: &Palette) -> El {
         return centered_message(&format!("图片无法解码：{err}"), c.err, c);
     }
     if !iv.image.is_ready() {
-        return centered_message("正在解码图片…", c.ink_muted, c);
+        // 即使尚未解码完成，也把 `pixels()` 挂进元素树以订阅 Rune 的 `live::Source`，
+        // 与 `preview::poll` 双保险确保解码完成后立即触发重绘，绝不卡死在加载提示。
+        return el()
+            .key("pv-img-loading")
+            .w_full()
+            .grow(1.0)
+            .shrink()
+            .min_h(0.0)
+            .center()
+            .child(el().absolute(0.0, 0.0).size(1.0, 1.0).pixels_fit(iv.image.pixels(), SurfaceFit::Fit))
+            .child(text("正在解码图片…").font(ty::body_medium()).color(c.ink_muted));
     }
     let dims = iv
         .image
@@ -161,6 +173,14 @@ fn render_image(iv: &ImageView, body_w: f32, body_h: f32, c: &Palette) -> El {
             true
         })
         .on_drag(|st: &mut State, d: &mut Drag, tx: &mut Tx| {
+            if matches!(&d.phase, Phase::Up) {
+                // 未发生拖动的单击（点在图片或周围空白都一样）即关闭预览
+                if d.dx.abs() < 3.0 && d.dy.abs() < 3.0 {
+                    st.preview = None;
+                    tx.instant();
+                }
+                return;
+            }
             let Some(pv) = st.preview.as_mut() else { return };
             let PreviewBody::Image(iv) = &mut pv.body else { return };
             match d.phase {
@@ -462,7 +482,14 @@ fn render_doc(doc: &DocView, body_w: f32, body_h: f32, c: &Palette) -> El {
                             .pixels_fit(img.pixels(), SurfaceFit::Fit),
                     )
             } else {
-                centered_message("正在渲染页面…", c.ink_muted, c)
+                el().key("pv-page-loading")
+                    .w_full()
+                    .grow(1.0)
+                    .shrink()
+                    .min_h(0.0)
+                    .center()
+                    .child(el().absolute(0.0, 0.0).size(1.0, 1.0).pixels_fit(img.pixels(), SurfaceFit::Fit))
+                    .child(text("正在渲染页面…").font(ty::body_medium()).color(c.ink_muted))
             }
         }
         None => centered_message("正在渲染页面…", c.ink_muted, c),
@@ -516,9 +543,23 @@ pub fn media_card(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| file_display_name(path));
     if kind == PreviewKind::Image {
-        let img = state.image_cache.as_ref().map(|cache| cache.file_scaled(path, 260.0, 1.0));
-        let w = 260.0_f32;
-        let h = 170.0_f32;
+        let img = state
+            .image_cache
+            .as_ref()
+            .map(|cache| cache.file_scaled_with_limits(path, 260.0, 1.0, crate::preview::scaled_image_limits()));
+        // 缩略图最多 260×170，按图片原始宽高比等比收敛（不放大原图）；
+        // 解码完成前拿不到尺寸，先用满框占位，就绪后按真实比例重算。
+        const MAX_W: f32 = 260.0;
+        const MAX_H: f32 = 170.0;
+        let (w, h) = img
+            .as_ref()
+            .and_then(|img| img.intrinsic_size())
+            .filter(|s| s[0] > 0.0 && s[1] > 0.0)
+            .map(|[iw, ih]| {
+                let k = (MAX_W / iw).min(MAX_H / ih).min(1.0);
+                ((iw * k).round().max(1.0), (ih * k).round().max(1.0))
+            })
+            .unwrap_or((MAX_W, MAX_H));
         let mut card = el().key(key)
             .w(w)
             .h(h)
@@ -530,16 +571,39 @@ pub fn media_card(
             .cursor(Cursor::Pointer)
             .help(format!("点击查看大图：{path}"))
             .on_press(move |st: &mut State| open_as(st, &path_owned, Some(PreviewKind::Image)));
-        if let Some(img) = img
-            && img.is_ready()
-        {
-            card = card.child(el().absolute(0.0, 0.0).size(w, h).pixels_fit(img.pixels(), SurfaceFit::Fit));
-        } else {
-            card = card.child(
-                el().absolute(0.0, 0.0).size(w, h).center().child(
-                    text(PreviewKind::Image.glyph()).font(ty::body_medium()).color(c.ink_faint),
-                ),
-            );
+        let placeholder = |label_txt: &str, col_color: Color| {
+            el().absolute(0.0, 0.0).size(w, h).center().px(10.0).child(
+                text(label_txt.to_string())
+                    .font(ty::micro())
+                    .color(col_color)
+                    .truncate(),
+            )
+        };
+        match img {
+            Some(img) => {
+                // rune 的 ImageCache 是弱引用缓存：必须始终把 `pixels()` 挂进元素树，
+                // 让 El 持有的 Pixels 克隆（内部 keeping 强引用缓存状态）在帧间保活。
+                // 若只在 is_ready() 时才挂，未就绪时 Image 句柄会随本帧局部变量 drop，
+                // 后台解码完成后无法回写状态，卡片将永远停在「图」占位。
+                // 未就绪的 Pixels 不绘制任何内容，先叠一层占位字即可。
+                card = card.child(el().absolute(0.0, 0.0).size(w, h).pixels_fit(img.pixels(), SurfaceFit::Fit));
+                if img.error().is_some() {
+                    card = card.child(placeholder(&format!("无法加载 · {display}"), c.err));
+                } else if !img.is_ready() {
+                    card = card.child(
+                        el().absolute(0.0, 0.0).size(w, h).center().child(
+                            text(PreviewKind::Image.glyph()).font(ty::body_medium()).color(c.ink_faint),
+                        ),
+                    );
+                }
+            }
+            None => {
+                card = card.child(
+                    el().absolute(0.0, 0.0).size(w, h).center().child(
+                        text(PreviewKind::Image.glyph()).font(ty::body_medium()).color(c.ink_faint),
+                    ),
+                );
+            }
         }
         return card;
     }

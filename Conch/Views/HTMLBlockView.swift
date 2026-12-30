@@ -75,6 +75,7 @@ struct InlineHTMLCard: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var localURL: URL?
+    @State private var loadedTaskID: String?
     @State private var loading = true
     @State private var error: String?
     @State private var reloadToken = 0
@@ -225,6 +226,10 @@ struct InlineHTMLCard: View {
     }
 
     private func load(forceRedownload: Bool) async {
+        if loadedTaskID != taskID {
+            localURL = nil
+            loadedTaskID = taskID
+        }
         loading = localURL == nil
         error = nil
         switch source {
@@ -232,16 +237,22 @@ struct InlineHTMLCard: View {
             if FileManager.default.fileExists(atPath: url.path) {
                 localURL = url
             } else {
+                localURL = nil
                 error = "找不到文件：\(url.lastPathComponent)"
             }
         case .remote(let attachment, let download):
             if forceRedownload, let cached = localURL {
                 try? FileManager.default.removeItem(at: cached)
+                localURL = nil
+                loading = true
             }
             do {
                 let url = try await download(attachment)
+                guard !Task.isCancelled else { return }
                 localURL = url
             } catch {
+                guard !Task.isCancelled else { return }
+                localURL = nil
                 self.error = error.localizedDescription
             }
         }
@@ -268,11 +279,8 @@ private struct FullScreenHTMLSheet: View {
             )
             .ignoresSafeArea(edges: .bottom)
             .navigationTitle(title)
-            #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
-            #endif
             .toolbar {
-                #if os(iOS)
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
                         Task {
@@ -288,23 +296,6 @@ private struct FullScreenHTMLSheet: View {
                     Button("完成") { dismiss() }
                         .fontWeight(.semibold)
                 }
-                #else
-                ToolbarItem(placement: .automatic) {
-                    Button {
-                        Task {
-                            await onRefresh?()
-                            reloadToken += 1
-                        }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                    }
-                    .accessibilityLabel("刷新")
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }
-                        .fontWeight(.semibold)
-                }
-                #endif
             }
         }
     }
@@ -312,47 +303,6 @@ private struct FullScreenHTMLSheet: View {
 
 /// 通用 WebView：支持本地 `.html` 文件（可联网加载 CDN/importmap）和裸 HTML 字符串（离线沙箱），
 /// 以及预览态（禁用手势让外层列表滚）与全屏态（开启完整触摸交互）。
-#if os(macOS)
-private struct InteractiveHTMLWebView: NSViewRepresentable {
-    enum Content: Equatable {
-        case fileURL(URL)
-        case inlineHTML(String)
-
-        var allowsNetwork: Bool {
-            switch self {
-            case .fileURL: return true
-            case .inlineHTML: return false
-            }
-        }
-    }
-
-    let content: Content
-    let interactive: Bool
-    let allowNetwork: Bool
-    let reloadToken: Int
-
-    func makeCoordinator() -> InteractiveHTMLCoordinator { InteractiveHTMLCoordinator(allowNetwork: allowNetwork) }
-
-    func makeNSView(context: Context) -> WKWebView {
-        let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .nonPersistent()
-        configuration.defaultWebpagePreferences.allowsContentJavaScript = true
-
-        let webView = WKWebView(frame: .zero, configuration: configuration)
-        webView.setValue(false, forKey: "drawsBackground")
-        webView.navigationDelegate = context.coordinator
-        webView.uiDelegate = context.coordinator
-
-        context.coordinator.webView = webView
-        context.coordinator.load(content, token: reloadToken)
-        return webView
-    }
-
-    func updateNSView(_ webView: WKWebView, context: Context) {
-        context.coordinator.loadIfNeeded(content, token: reloadToken)
-    }
-}
-#else
 private struct InteractiveHTMLWebView: UIViewRepresentable {
     enum Content: Equatable {
         case fileURL(URL)
@@ -371,7 +321,7 @@ private struct InteractiveHTMLWebView: UIViewRepresentable {
     let allowNetwork: Bool
     let reloadToken: Int
 
-    func makeCoordinator() -> InteractiveHTMLCoordinator { InteractiveHTMLCoordinator(allowNetwork: allowNetwork) }
+    func makeCoordinator() -> Coordinator { Coordinator(allowNetwork: allowNetwork) }
 
     func makeUIView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
@@ -399,71 +349,101 @@ private struct InteractiveHTMLWebView: UIViewRepresentable {
         webView.scrollView.isScrollEnabled = interactive
         context.coordinator.loadIfNeeded(content, token: reloadToken)
     }
-}
-#endif
 
-private final class InteractiveHTMLCoordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
-    let allowNetwork: Bool
-    private var loadedContent: InteractiveHTMLWebView.Content?
-    private var loadedToken: Int = -1
-    weak var webView: WKWebView?
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+        let allowNetwork: Bool
+        private var loadedContent: Content?
+        private var loadedToken: Int = -1
+        private var initialFileURL: URL?
+        weak var webView: WKWebView?
 
-    init(allowNetwork: Bool) {
-        self.allowNetwork = allowNetwork
-    }
-
-    func load(_ content: InteractiveHTMLWebView.Content, token: Int) {
-        loadedContent = content
-        loadedToken = token
-        guard let webView else { return }
-        switch content {
-        case .fileURL(let url):
-            webView.loadFileURL(url, allowingReadAccessTo: url.deletingLastPathComponent())
-        case .inlineHTML(let html):
-            webView.loadHTMLString(HTMLWebView.Coordinator.prepare(html), baseURL: nil)
+        init(allowNetwork: Bool) {
+            self.allowNetwork = allowNetwork
         }
-    }
 
-    func loadIfNeeded(_ content: InteractiveHTMLWebView.Content, token: Int) {
-        guard content != loadedContent || token != loadedToken else { return }
-        load(content, token: token)
-    }
-
-    @MainActor
-    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
-                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        let url = navigationAction.request.url
-        if navigationAction.navigationType == .other {
-            if url == nil || url?.scheme == "about" || url?.isFileURL == true {
-                decisionHandler(.allow)
-                return
-            }
-            if allowNetwork, navigationAction.targetFrame?.isMainFrame == false {
-                decisionHandler(.allow)
-                return
+        func load(_ content: Content, token: Int) {
+            loadedContent = content
+            loadedToken = token
+            guard let webView else { return }
+            switch content {
+            case .fileURL(let url):
+                initialFileURL = url
+                // 读取文件内容后按同一套 CSP 沙箱包装加载，避免授予整个目录的本地读取权限。
+                let html = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+                webView.loadHTMLString(Self.prepare(html, allowNetwork: allowNetwork), baseURL: nil)
+            case .inlineHTML(let html):
+                initialFileURL = nil
+                webView.loadHTMLString(Self.prepare(html, allowNetwork: allowNetwork), baseURL: nil)
             }
         }
-        decisionHandler(.cancel)
-    }
 
-    @MainActor
-    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
-                 for navigationAction: WKNavigationAction,
-                 windowFeatures: WKWindowFeatures) -> WKWebView? {
-        nil
+        func loadIfNeeded(_ content: Content, token: Int) {
+            guard content != loadedContent || token != loadedToken else { return }
+            load(content, token: token)
+        }
+
+        @MainActor
+        func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
+                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            let url = navigationAction.request.url
+            let scheme = url?.scheme?.lowercased()
+            // 仅放行初始文档加载（about:blank 或精确的初始 file URL）；不跳出到外部网页。
+            if navigationAction.navigationType == .other {
+                if url == nil || scheme == "about" || (url?.isFileURL == true && url == initialFileURL) {
+                    decisionHandler(.allow)
+                    return
+                }
+                // 允许内嵌 iframe 或子资源在联网模式下加载，但不跳主框架，也不允许子框架读本地文件。
+                if allowNetwork, navigationAction.targetFrame?.isMainFrame == false, scheme != "file" {
+                    decisionHandler(.allow)
+                    return
+                }
+            }
+            decisionHandler(.cancel)
+        }
+
+        /// 交互 WebView 的 CSP 包装：离线模式禁一切网络，联网模式仅放行 http/https 资源。
+        static func prepare(_ html: String, allowNetwork: Bool) -> String {
+            let sources = allowNetwork
+                ? "img-src https: http: data: blob:; media-src https: http: data: blob:; style-src 'unsafe-inline' https: http:; font-src data: https: http:; script-src 'unsafe-inline' https: http:; connect-src https: http:; frame-src https: http:"
+                : "img-src data: blob:; media-src data: blob:; style-src 'unsafe-inline'; font-src data:; script-src 'unsafe-inline'; connect-src 'none'"
+            let head = """
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <meta http-equiv="Content-Security-Policy" content="default-src 'none'; \(sources); form-action 'none'; base-uri 'none'">
+            <style>:root{color-scheme:light dark;-webkit-text-size-adjust:100%}html,body{margin:0;background:transparent}</style>
+            """
+            if let headTag = html.range(of: "<head(?:\\s[^>]*)?>", options: [.regularExpression, .caseInsensitive]) {
+                let insertAt = headTag.upperBound
+                return String(html[..<insertAt]) + head + String(html[insertAt...])
+            }
+            if let htmlTag = html.range(of: "<html", options: .caseInsensitive),
+               let openEnd = html[htmlTag.lowerBound...].firstIndex(of: ">") {
+                let insertAt = html.index(after: openEnd)
+                return String(html[..<insertAt]) + "<head>" + head + "</head>" + String(html[insertAt...])
+            }
+            return head + html
+        }
+
+        @MainActor
+        func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                     for navigationAction: WKNavigationAction,
+                     windowFeatures: WKWindowFeatures) -> WKWebView? {
+            nil
+        }
     }
 }
 
-private struct HTMLWebView {
+private struct HTMLWebView: UIViewRepresentable {
     let html: String
     @Binding var height: CGFloat
     let maxHeight: CGFloat
 
     func makeCoordinator() -> Coordinator { Coordinator(height: $height, maxHeight: maxHeight) }
 
-    fileprivate func makeWebView(coordinator: Coordinator) -> WKWebView {
+    func makeUIView(context: Context) -> WKWebView {
         let controller = WKUserContentController()
-        controller.add(WeakScriptHandler(coordinator), name: Coordinator.heightEvent)
+        controller.add(WeakScriptHandler(context.coordinator), name: Coordinator.heightEvent)
         controller.addUserScript(WKUserScript(
             source: Coordinator.measureScript,
             injectionTime: .atDocumentEnd,
@@ -476,40 +456,25 @@ private struct HTMLWebView {
         configuration.userContentController = controller
 
         let webView = WKWebView(frame: .zero, configuration: configuration)
-        #if os(macOS)
-        webView.setValue(false, forKey: "drawsBackground")
-        #else
         webView.isOpaque = false
         webView.backgroundColor = .clear
         webView.scrollView.backgroundColor = .clear
         webView.scrollView.bounces = false
         webView.scrollView.showsVerticalScrollIndicator = false
         webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.navigationDelegate = context.coordinator
+        webView.uiDelegate = context.coordinator
         // 只读展示：默认不接手势，拖动/缩放手势留给外面的聊天列表。
         webView.isUserInteractionEnabled = false
-        #endif
-        webView.navigationDelegate = coordinator
-        webView.uiDelegate = coordinator
 
-        coordinator.webView = webView
-        coordinator.load(html)
+        context.coordinator.webView = webView
+        context.coordinator.load(html)
         return webView
     }
-}
 
-#if os(macOS)
-extension HTMLWebView: NSViewRepresentable {
-    func makeNSView(context: Context) -> WKWebView { makeWebView(coordinator: context.coordinator) }
-    func updateNSView(_ webView: WKWebView, context: Context) { context.coordinator.loadIfNeeded(html) }
-}
-#else
-extension HTMLWebView: UIViewRepresentable {
-    func makeUIView(context: Context) -> WKWebView { makeWebView(coordinator: context.coordinator) }
-    func updateUIView(_ webView: WKWebView, context: Context) { context.coordinator.loadIfNeeded(html) }
-}
-#endif
-
-private extension HTMLWebView {
+    func updateUIView(_ webView: WKWebView, context: Context) {
+        context.coordinator.loadIfNeeded(html)
+    }
 }
 
 /// 高度回传的目标；持有弱引用，避免 script handler 与 web view 互相拖住。
@@ -639,9 +604,8 @@ extension HTMLWebView {
             <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data: blob:; media-src data: blob:; style-src 'unsafe-inline'; font-src data:; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
             <style>:root{color-scheme:light dark;-webkit-text-size-adjust:100%}html,body{margin:0;background:transparent}</style>
             """
-            if let headTag = html.range(of: "<head", options: .caseInsensitive),
-               let openEnd = html[headTag.lowerBound...].firstIndex(of: ">") {
-                let insertAt = html.index(after: openEnd)
+            if let headTag = html.range(of: "<head(?:\\s[^>]*)?>", options: [.regularExpression, .caseInsensitive]) {
+                let insertAt = headTag.upperBound
                 return String(html[..<insertAt]) + head + String(html[insertAt...])
             }
             if let htmlTag = html.range(of: "<html", options: .caseInsensitive),

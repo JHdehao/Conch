@@ -502,21 +502,28 @@ private struct AgentTranscriptView: View {
         var running: Bool
     }
 
+    /// 行结构缓存：流式文本更新只改最后一条的内容，不必每 65ms 全量重建整段历史行数组。
+    @State private var rowPlan = TranscriptRowPlan()
+
     var body: some View {
-        let rows = TranscriptRow.rows(conversation.items)
-        let window: (slice: ArraySlice<TranscriptRow>, hiddenBefore: Int, hiddenAfter: Int) = {
-            if let start = focusedWindowStart, start < rows.count {
-                let clampedStart = max(0, min(start, rows.count - 1))
-                let end = min(rows.count, clampedStart + 28)
-                return (rows[clampedStart..<end], clampedStart, rows.count - end)
+        let items = conversation.items
+        rowPlan.sync(items: items, conversationID: conversation.id)
+        let totalRows = rowPlan.count
+        let window: (slice: [TranscriptRow], hiddenBefore: Int, hiddenAfter: Int) = {
+            let bounds: (range: Range<Int>, hiddenBefore: Int, hiddenAfter: Int)
+            if let start = focusedWindowStart, start < totalRows {
+                let clampedStart = max(0, min(start, totalRows - 1))
+                let end = min(totalRows, clampedStart + 28)
+                bounds = (clampedStart..<end, clampedStart, totalRows - end)
+            } else if totalRows <= visibleTailCount {
+                bounds = (0..<totalRows, 0, 0)
+            } else {
+                let start = totalRows - visibleTailCount
+                bounds = (start..<totalRows, start, 0)
             }
-            if rows.count <= visibleTailCount {
-                return (rows[...], 0, 0)
-            }
-            let start = rows.count - visibleTailCount
-            return (rows[start...], start, 0)
+            return (rowPlan.rows(in: bounds.range, items: items), bounds.hiddenBefore, bounds.hiddenAfter)
         }()
-        let lastRowID = rows.last?.id
+        let lastRowID = rowPlan.lastID
 
         return ChatScrollView(
             tail: Tail(count: conversation.items.count, last: conversation.items.last, running: conversation.isRunning),
@@ -639,6 +646,10 @@ private struct AgentRow: View {
                         InlineHTMLCard(attachment: htmlFile) { attachment in
                             try await conversation.connection.download(attachment)
                         }
+                    case .document(let doc):
+                        InlineDocumentCard(attachment: doc) { attachment in
+                            try await conversation.connection.download(attachment)
+                        }
                     }
                 }
             }
@@ -720,6 +731,17 @@ private enum TranscriptRow: Identifiable {
         }
     }
 
+    static func groupsAsActivity(_ item: AgentItem) -> Bool {
+        switch item.kind {
+        case .thinking:
+            return true
+        case .tool(let tool) where !tool.isChecklist && tool.name != "diff" && tool.name != "pr":
+            return true
+        default:
+            return false
+        }
+    }
+
     static func rows(_ items: [AgentItem]) -> [TranscriptRow] {
         var rows: [TranscriptRow] = []
         var steps: [AgentItem] = []
@@ -729,18 +751,80 @@ private enum TranscriptRow: Identifiable {
             steps = []
         }
         for item in items {
-            switch item.kind {
-            case .thinking:
+            if Self.groupsAsActivity(item) {
                 steps.append(item)
-            case .tool(let tool) where !tool.isChecklist && tool.name != "diff" && tool.name != "pr":
-                steps.append(item)
-            default:
+            } else {
                 flush()
                 rows.append(.item(item))
             }
         }
         flush()
         return rows
+    }
+}
+
+/// 只缓存行的分组边界；每次 body 只按当前可见窗口从最新 items 组装少量 `TranscriptRow`。
+private final class TranscriptRowPlan: @unchecked Sendable {
+    struct Slot {
+        let id: String
+        let range: Range<Int>
+        let isActivity: Bool
+    }
+
+    private struct Signature: Equatable {
+        let conversationID: UUID
+        let count: Int
+        let firstID: String?
+        let lastID: String?
+        let firstIsActivity: Bool
+        let lastIsActivity: Bool
+    }
+
+    private var signature: Signature?
+    private var slots: [Slot] = []
+
+    var count: Int { slots.count }
+    var lastID: String? { slots.last?.id }
+
+    func sync(items: [AgentItem], conversationID: UUID) {
+        let first = items.first
+        let last = items.last
+        let next = Signature(
+            conversationID: conversationID,
+            count: items.count,
+            firstID: first?.id,
+            lastID: last?.id,
+            firstIsActivity: first.map { TranscriptRow.groupsAsActivity($0) } ?? false,
+            lastIsActivity: last.map { TranscriptRow.groupsAsActivity($0) } ?? false
+        )
+        guard next != signature else { return }
+        signature = next
+        var built: [Slot] = []
+        built.reserveCapacity(items.count)
+        var index = 0
+        while index < items.count {
+            if TranscriptRow.groupsAsActivity(items[index]) {
+                let start = index
+                index += 1
+                while index < items.count, TranscriptRow.groupsAsActivity(items[index]) {
+                    index += 1
+                }
+                built.append(Slot(id: items[start].id, range: start..<index, isActivity: true))
+            } else {
+                built.append(Slot(id: items[index].id, range: index..<(index + 1), isActivity: false))
+                index += 1
+            }
+        }
+        slots = built
+    }
+
+    func rows(in range: Range<Int>, items: [AgentItem]) -> [TranscriptRow] {
+        slots[range].map { slot in
+            if slot.isActivity {
+                return .activity(id: slot.id, steps: Array(items[slot.range]))
+            }
+            return .item(items[slot.range.lowerBound])
+        }
     }
 }
 

@@ -138,7 +138,7 @@ final class CodexAppServerSession {
     }
 
     private func startNextTurnIfReady() {
-        guard let threadID, turnID == nil, turnRequest == nil, !pending.isEmpty else { return }
+        guard let threadID, turnID == nil, turnRequest == nil, !awaitingTurn, !pending.isEmpty else { return }
         let input = pending.removeFirst()
         turnBaseline = threadTotal
         latestTotal = nil

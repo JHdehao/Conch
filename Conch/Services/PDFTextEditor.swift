@@ -100,11 +100,13 @@ enum PDFTextEditor {
 
         for index in 0..<FPDF_GetPageCount(document) {
             guard let page = FPDF_LoadPage(document, index), let textPage = FPDFText_LoadPage(page) else { continue }
-            defer { FPDFText_ClosePage(textPage) }
+            var textPageClosed = false
+            defer { if !textPageClosed { FPDFText_ClosePage(textPage) } }
             let snapshot = (0..<FPDFPage_CountObjects(page)).compactMap { FPDFPage_GetObject(page, $0) }
             var removed = Set<OpaquePointer>()
             /// How far each object has been moved sideways (the text page still has the old positions).
             var shift: [OpaquePointer: Double] = [:]
+            var pendingRemovals: [(objects: [OpaquePointer], followers: [OpaquePointer], delta: Double)] = []
 
             // Which characters each text object holds.
             var charsOf: [OpaquePointer: [Int32]] = [:]
@@ -124,8 +126,18 @@ enum PDFTextEditor {
                 }
             }
 
-            for replacement in replacements {
+            // Gather every match first and apply them left to right by x: a replacement
+            // widens its line, and a match further right must be measured after that shift.
+            var matches: [(replacement: Int, start: Int32, count: Int32, x: Double)] = []
+            for (replacementIndex, replacement) in replacements.enumerated() {
                 for (start, count) in occurrences(of: replacement.find, in: textPage) {
+                    matches.append((replacementIndex, start, count, origin(textPage, start).x))
+                }
+            }
+            matches.sort { $0.x == $1.x ? $0.start < $1.start : $0.x < $1.x }
+            for match in matches {
+                let replacement = replacements[match.replacement]
+                let (start, count) = (match.start, match.count)
                     var objects: [OpaquePointer] = []
                     for char in start..<(start + count) {
                         if let object = FPDFText_GetTextObject(textPage, char), !objects.contains(object) { objects.append(object) }
@@ -194,14 +206,10 @@ enum PDFTextEditor {
                     }
 
                     if mode == .remove {
-                        for object in objects {
-                            FPDFPage_RemoveObject(page, object)
-                            FPDFPageObj_Destroy(object)
-                        }
                         let delta = base.x + width(of: line) - oldRight
+                        pendingRemovals.append((objects, followers, delta))
                         if abs(delta) > 0.01 {
                             for object in followers {
-                                FPDFPageObj_Transform(object, 1, 0, 0, 1, delta, 0)
                                 shift[object, default: 0] += delta
                             }
                         }
@@ -209,6 +217,23 @@ enum PDFTextEditor {
                     objects.forEach { removed.insert($0) }
                     if mode == .cover { followers.forEach { removed.insert($0) } }
                     groups.append(Group(page: index, line: line, slot: slot, cover: cover, coverLine: coverLine))
+            }
+            // Removing a text object invalidates the text page, so close it before touching
+            // any object: the loop above is done reading from it.
+            FPDFText_ClosePage(textPage)
+            textPageClosed = true
+            var destroyed = Set<OpaquePointer>()
+            for pending in pendingRemovals {
+                for object in pending.objects where !destroyed.contains(object) {
+                    if FPDFPage_RemoveObject(page, object) != 0 {
+                        FPDFPageObj_Destroy(object)
+                        destroyed.insert(object)
+                    }
+                }
+                if abs(pending.delta) > 0.01 {
+                    for object in pending.followers where !destroyed.contains(object) {
+                        FPDFPageObj_Transform(object, 1, 0, 0, 1, pending.delta, 0)
+                    }
                 }
             }
             if removed.isEmpty {

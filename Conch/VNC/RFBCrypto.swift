@@ -8,7 +8,7 @@ import Security
 /// The primitives RSA-AES (RFB security types 5 and 129, as in TigerVNC / RealVNC / neatvnc)
 /// needs. Behind a protocol so the protocol code runs in the Linux test harness too.
 protocol RFBCryptoProvider: Sendable {
-    func random(_ count: Int) -> [UInt8]
+    func random(_ count: Int) throws -> [UInt8]
     func sha1(_ data: [UInt8]) -> [UInt8]
     func sha256(_ data: [UInt8]) -> [UInt8]
     /// This client's RSA key pair.
@@ -112,9 +112,12 @@ struct RFBEAX {
 #if canImport(CommonCrypto)
 /// Security.framework RSA, CommonCrypto AES, CryptoKit hashes.
 struct RFBAppleCrypto: RFBCryptoProvider {
-    func random(_ count: Int) -> [UInt8] {
+    func random(_ count: Int) throws -> [UInt8] {
         var bytes = [UInt8](repeating: 0, count: count)
-        _ = SecRandomCopyBytes(kSecRandomDefault, count, &bytes)
+        let status = SecRandomCopyBytes(kSecRandomDefault, count, &bytes)
+        guard status == errSecSuccess else {
+            throw RFBCryptoError(String(localized: "生成随机数失败（\(status)）。"))
+        }
         return bytes
     }
 

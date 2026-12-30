@@ -69,6 +69,7 @@ struct MarkdownText: View {
     private enum Block: Hashable {
         case prose(String)
         case code(String)
+        case openui(String)
         case html(String)
         case table([[String]])
         case rule
@@ -127,6 +128,8 @@ struct MarkdownText: View {
         var result: [Block] = []
         var prose: [String] = []
         var code: [String]?
+        var codeFence = "```"
+        var codeLang: String?
         var table: [[String]] = []
         func flushProse() {
             if !prose.isEmpty { result.append(.prose(prose.joined(separator: "\n"))) }
@@ -150,12 +153,14 @@ struct MarkdownText: View {
                 flushProse()
                 var collected = [line]
                 index += 1
-                while index < lines.count {
+                var closed = line.range(of: "</html", options: .caseInsensitive) != nil
+                while index < lines.count, !closed {
                     let next = lines[index]
                     let nextTrimmed = next.trimmingCharacters(in: .whitespaces)
                     if nextTrimmed.range(of: "</html", options: .caseInsensitive) != nil {
                         collected.append(next)
                         index += 1
+                        closed = true
                         break
                     }
                     if nextTrimmed.isEmpty {
@@ -202,14 +207,27 @@ struct MarkdownText: View {
                 index += 1
                 continue
             }
-            if trimmed.hasPrefix("```") {
-                if let open = code {
-                    result.append(.code(open.joined(separator: "\n")))
-                    code = nil
+            if code == nil, trimmed.hasPrefix("```") {
+                flushProse()
+                code = []
+                codeFence = "```"
+                codeLang = trimmed.dropFirst(3).trimmingCharacters(in: .whitespaces).lowercased()
+            } else if code == nil, trimmed.lowercased().hasPrefix("~~~openui") {
+                flushProse()
+                code = []
+                codeFence = "~~~"
+                codeLang = "openui"
+            } else if let open = code, trimmed.hasPrefix(codeFence) {
+                let body = open.joined(separator: "\n")
+                // ```openui 围栏交给 OpenUI 渲染器；未闭合的围栏仍按普通代码块显示。
+                if codeLang == "openui" {
+                    result.append(.openui(body))
                 } else {
-                    flushProse()
-                    code = []
+                    result.append(.code(body))
                 }
+                code = nil
+                codeFence = "```"
+                codeLang = nil
             } else if code != nil {
                 code?.append(line)
             } else {
@@ -237,6 +255,8 @@ struct MarkdownText: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 case .code(let code):
                     CodeBlock(text: code, highlight: highlight)
+                case .openui(let lang):
+                    OpenUIBlock(lang: lang, highlight: highlight)
                 case .html(let html):
                     HTMLBlock(html: html)
                 case .table(let rows):
@@ -280,7 +300,7 @@ struct MarkdownText: View {
     }
 }
 
-private struct TableBlock: View {
+struct TableBlock: View {
     let rows: [[String]]
     var highlight: String? = nil
 

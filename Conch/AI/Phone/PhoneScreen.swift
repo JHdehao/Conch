@@ -225,17 +225,17 @@ final class PhoneScreenSource: NSObject, XMLParserDelegate {
         }
     }
 
-    func parser(_ parser: XMLParser, didStartPhoneElement name: String, namespaceURI: String?, qualifiedName: String?, attributes a: [String: String] = [:]) {
-        let type = (a["type"] ?? name).replacingOccurrences(of: "XCUIElementType", with: "")
-        let frame = CGRect(x: Double(a["x"] ?? "") ?? 0, y: Double(a["y"] ?? "") ?? 0, width: Double(a["width"] ?? "") ?? 0, height: Double(a["height"] ?? "") ?? 0)
+    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+        let type = (attributeDict["type"] ?? elementName).replacingOccurrences(of: "XCUIElementType", with: "")
+        let frame = CGRect(x: Double(attributeDict["x"] ?? "") ?? 0, y: Double(attributeDict["y"] ?? "") ?? 0, width: Double(attributeDict["width"] ?? "") ?? 0, height: Double(attributeDict["height"] ?? "") ?? 0)
         if type == "Application", stack.isEmpty {
-            app = a["bundleId"].flatMap { $0.isEmpty || $0.hasPrefix("local.pid.") ? nil : $0 }
+            app = attributeDict["bundleId"].flatMap { $0.isEmpty || $0.hasPrefix("local.pid.") ? nil : $0 }
             if frame.width > 0, frame.height > 0 { viewport = frame.size }
         }
         let inStatusBar = (stack.last?.statusBar ?? false) || type == "StatusBar"
         let chrome = (stack.last?.chrome ?? false) || ["NavigationBar", "TabBar", "Toolbar", "Keyboard"].contains(type)
         if type == "Keyboard", frame.height > 0 { keyboard = frame }
-        let label = a["label"] ?? "", title = a["name"] ?? "", value = a["value"] ?? ""
+        let label = attributeDict["label"] ?? "", title = attributeDict["name"] ?? "", value = attributeDict["value"] ?? ""
         let text = label.isEmpty ? (title.isEmpty ? value : title) : label
         let repeatsParent = !text.isEmpty && stack.contains { $0.text == text }
         let onScreen = frame.width > 0 && frame.height > 0 && frame.intersects(CGRect(origin: .zero, size: viewport))
@@ -243,7 +243,7 @@ final class PhoneScreenSource: NSObject, XMLParserDelegate {
         if onScreen, !inStatusBar, !["Application", "Window"].contains(type) {
             let element = PhoneElement(
                 id: nodes.count, type: type, label: label, name: title, value: value,
-                enabled: a["enabled"] != "false", selected: (a["traits"] ?? "").contains("Selected"), frame: frame,
+                enabled: attributeDict["enabled"] != "false", selected: (attributeDict["traits"] ?? "").contains("Selected"), frame: frame,
                 shows: (!text.isEmpty || popup) && !repeatsParent, chrome: chrome
             )
             nodes.append(element)
@@ -252,7 +252,7 @@ final class PhoneScreenSource: NSObject, XMLParserDelegate {
         stack.append((text, inStatusBar, chrome))
     }
 
-    func parser(_ parser: XMLParser, didEndPhoneElement name: String, namespaceURI: String?, qualifiedName: String?) {
+    func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
         _ = stack.popLast()
     }
 }

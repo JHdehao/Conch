@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import os
 
 struct ChatSummary: Identifiable, Hashable, Codable {
     var id: UUID
@@ -46,6 +47,8 @@ struct SavedChat: Codable {
 /// Big strings in the model history (attached images and PDFs as base64) live in a
 /// folder beside the file, so listing chats never has to read megabytes.
 enum ChatStore {
+    private static let log = Logger(subsystem: "com.tj.conch", category: "chat-store")
+
     /// Strings longer than this go to their own file.
     private static let blobThreshold = 32_768
     private static let blobPrefix = "\u{1}conch-blob:"
@@ -72,7 +75,12 @@ enum ChatStore {
         var kept: Set<String> = []
         chat.history = externalize(chat.history, folder: blobFolder(chat.id), kept: &kept)
         guard let data = try? JSONEncoder().encode(chat) else { return }
-        try? data.write(to: file(chat.id), options: .atomic)
+        do {
+            try data.write(to: file(chat.id), options: .atomic)
+        } catch {
+            log.error("chat save failed \(chat.id.uuidString, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            return
+        }
         // Blobs no longer referenced (the history was rebuilt or shortened).
         let folder = blobFolder(chat.id)
         for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] where !kept.contains(name) {

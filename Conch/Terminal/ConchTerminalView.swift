@@ -40,6 +40,7 @@ final class ConchTerminalView: TerminalView {
     private var historyAvailable = 0
     private var loadingMore = false
     private var fetch: Task<Void, Never>?
+    private var historyGeneration = 0
 
     /// After the finger lifts, the scroll keeps going and slows like a scroll view's.
     private var flingLink: CADisplayLink?
@@ -228,11 +229,16 @@ final class ConchTerminalView: TerminalView {
 
     private func requestHistory(lines: Int) {
         guard let source = historySource else { return }
+        fetch?.cancel()
         historyRequested = lines
+        historyGeneration &+= 1
+        let generation = historyGeneration
+        let first = history == nil
         fetch = Task { [weak self] in
             let result = await source(lines)
-            guard !Task.isCancelled, let self else { return }
-            if self.history == nil { self.historyArrived(result) } else { self.moreArrived(result) }
+            guard !Task.isCancelled, let self, self.historyGeneration == generation else { return }
+            self.fetch = nil
+            if first { self.historyArrived(result) } else { self.moreArrived(result) }
         }
     }
 

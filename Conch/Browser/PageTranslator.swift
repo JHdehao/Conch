@@ -174,21 +174,30 @@ final class PageTranslator {
                 } catch {
                     guard current == generation, !Task.isCancelled else { return }
                     // Nothing came back yet and the model isn't on the device: not a bad paragraph.
-                    if !translatedAny { guard await modelInstalled() else { throw error } }
+                    if !translatedAny {
+                        let installed = await modelInstalled()
+                        guard current == generation, !Task.isCancelled else { return }
+                        guard installed else { throw error }
+                    }
                     // One odd paragraph shouldn't stop the page: go one by one and leave out the failures.
                     var failed: [Int] = []
                     for request in chunk {
+                        guard current == generation, !Task.isCancelled else { return }
                         let id = Int(request.clientIdentifier ?? "") ?? 0
-                        if let response = try? await session.translate(request.sourceText) {
+                        do {
+                            let response = try await session.translate(request.sourceText)
                             pairs.append([id, response.targetText])
-                        } else {
+                        } catch is CancellationError {
+                            return
+                        } catch {
+                            guard current == generation, !Task.isCancelled else { return }
                             failed.append(id)
                         }
                     }
                     guard current == generation, !Task.isCancelled else { return }
                     if !failed.isEmpty { _ = try await script("skip", [failed]) }
                 }
-                guard current == generation else { return }
+                guard current == generation, !Task.isCancelled else { return }
                 if !pairs.isEmpty { translatedAny = true }
                 _ = try await script("apply", [pairs])
             }
@@ -380,11 +389,11 @@ enum TranslateScript {
     const sentence = (n, cache) => {
       let root = n.parentElement;
       while (root && root !== document.body && INLINE.has(tag(root))) root = root.parentElement;
-      if (!root) return null;
+      if (!root || root.isContentEditable) return null;
       if (cache.has(root)) return cache.get(root);
       const texts = [];
       const plain = el => [...el.childNodes].every(c => c.nodeType === 3 ? (texts.push(c), true) :
-        c.nodeType !== 1 || (INLINE.has(tag(c)) && !optOut(c) && plain(c)));
+        c.nodeType !== 1 || (!c.isContentEditable && INLINE.has(tag(c)) && !optOut(c) && plain(c)));
       const group = plain(root) && texts.length > 1 && texts.every(t => !T.state.has(t)) ? texts : null;
       cache.set(root, group);
       return group;

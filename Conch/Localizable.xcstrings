@@ -12862,6 +12862,22 @@
         }
       }
     },
+    "当前平台暂不支持从助手直接弹出全屏 TailRemote，且 %@ 未配置备用 VNC，请在主界面电脑列表中打开。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Full-screen TailRemote cannot be opened directly from the assistant on this platform, and %@ has no fallback VNC configured. Open it from the Computers list instead."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目前平台暫不支援從助手直接彈出全螢幕 TailRemote，且 %@ 未設定備用 VNC，請在主介面電腦列表中開啟。"
+          }
+        }
+      }
+    },
     "当前平台暂不支持从助手直接弹出全屏 TailRemote，请在主界面电脑列表中打开 %@ 的远程桌面。" : {
       "localizations" : {
         "en" : {
@@ -26524,6 +26540,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "設定 TailRemote 桌面…"
+          }
+        }
+      }
+    },
+    "配置不完整，未保存 %@ 的远程桌面：至少需要 lan_url / tailscale_url 或 vnc_port 之一。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Incomplete configuration — remote desktop for %@ was not saved: at least one of lan_url, tailscale_url, or vnc_port is required."
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "設定不完整，未儲存 %@ 的遠端桌面：至少需要 lan_url / tailscale_url 或 vnc_port 之一。"
           }
         }
       }

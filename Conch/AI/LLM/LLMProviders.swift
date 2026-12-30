@@ -1,12 +1,61 @@
 import Foundation
 
+/// Serially gates a backend's whole request/response turn so a cancelled request
+/// that is still winding down can't interleave history with the next request.
+private final class AsyncGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var busy = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func acquire() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            lock.lock()
+            if !busy {
+                busy = true
+                lock.unlock()
+                continuation.resume()
+            } else {
+                waiters.append(continuation)
+                lock.unlock()
+            }
+        }
+    }
+
+    func release() {
+        lock.lock()
+        if waiters.isEmpty {
+            busy = false
+            lock.unlock()
+        } else {
+            let next = waiters.removeFirst()
+            lock.unlock()
+            next.resume()
+        }
+    }
+}
+
+/// Whether a 400 body actually says the service/model rejects images or PDFs,
+/// rather than deleting all media on any unrelated 400.
+private func isMediaUnsupported(_ detail: String) -> Bool {
+    let text = detail.lowercased()
+    let mentionsMedia = ["image", "vision", "pdf", "document", "media", "multimodal", "multi-modal",
+                         "图片", "图像", "媒体", "文档"].contains { text.contains($0) }
+    guard mentionsMedia else { return false }
+    return ["support", "not accept", "doesn't", "does not", "cannot", "can't", "invalid",
+            "unknown", "only text", "text-only", "not allowed", "unrecognized",
+            "不支持", "仅支持", "无法"].contains { text.contains($0) }
+}
+
 // MARK: - Anthropic Messages API
 
 final class AnthropicBackend: LLMBackend, @unchecked Sendable {
     private let config: AIConfiguration
     private let lock = NSLock()
+    private let sendGate = AsyncGate()
     private var messages: [JSONValue] = []
     private var session = UUID().uuidString
+    /// Incremented by `reset()`: a request from before the reset must not append to the new history.
+    private var messageEpoch = 0
     /// Disabled automatically if a third-party Anthropic-compatible proxy rejects block-level cache_control.
     private var supportsBlockCache = true
 
@@ -72,12 +121,23 @@ final class AnthropicBackend: LLMBackend, @unchecked Sendable {
         lock.withLock {
             messages.removeAll()
             session = UUID().uuidString
+            messageEpoch += 1
         }
     }
 
     func send(system: String, tools: [ToolSpec], onDelta: ReplyHandler?) async throws -> ModelTurn {
+        await sendGate.acquire()
+        defer { sendGate.release() }
+        try Task.checkCancellation()
+        return try await performSend(system: system, tools: tools, onDelta: onDelta)
+    }
+
+    private func performSend(system: String, tools: [ToolSpec], onDelta: ReplyHandler?) async throws -> ModelTurn {
         guard let url = URL(string: config.anthropicBaseURL + "/v1/messages") else { throw LLMError.invalidURL }
 
+        let snapshot = lock.withLock { (messages, messageEpoch) }
+        let history = snapshot.0
+        let epoch = snapshot.1
         let useBlockCache = !isFirstParty && lock.withLock { supportsBlockCache }
         let systemPayload: JSONValue = useBlockCache
             ? .array([["type": "text", "text": .string(system), "cache_control": ["type": "ephemeral"]]])
@@ -86,7 +146,7 @@ final class AnthropicBackend: LLMBackend, @unchecked Sendable {
             "model": .string(config.model),
             "max_tokens": 16000,
             "system": systemPayload,
-            "messages": .array(lock.withLock { messages }),
+            "messages": .array(history),
         ]
         if !tools.isEmpty {
             var encodedTools: [[String: JSONValue]] = tools.map {
@@ -116,19 +176,26 @@ final class AnthropicBackend: LLMBackend, @unchecked Sendable {
         do {
             response = try await streamPost(url, headers: headers, body: .object(body), format: .anthropic, onDelta: metrics.wrap(onDelta))
         } catch LLMError.http(400, let detail) where useBlockCache && detail.lowercased().contains("cache") {
+            guard lock.withLock({ messageEpoch == epoch }) else { throw CancellationError() }
             lock.withLock { supportsBlockCache = false }
-            return try await send(system: system, tools: tools, onDelta: onDelta)
-        } catch LLMError.http(400, _) where AssistantAttachments.containsMedia(lock.withLock { messages }) {
+            return try await performSend(system: system, tools: tools, onDelta: onDelta)
+        } catch LLMError.http(400, let detail) where isMediaUnsupported(detail) && AssistantAttachments.containsMedia(lock.withLock { messages }) {
+            guard lock.withLock({ messageEpoch == epoch }) else { throw CancellationError() }
             // Likely a model (MiniMax, Qwen…) that doesn't take images or PDFs.
             lock.withLock { messages = AssistantAttachments.withoutMedia(messages, textType: "text") }
-            var turn = try await send(system: system, tools: tools, onDelta: onDelta)
+            var turn = try await performSend(system: system, tools: tools, onDelta: onDelta)
             turn.notice = [AssistantAttachments.unsupportedNotice, turn.notice].compactMap { $0 }.joined(separator: "\n")
             return turn
         }
         guard let content = response["content"]?.array else { throw LLMError.badResponse }
 
         // Keep the full content (thinking blocks included) for the next request.
-        lock.withLock { messages.append(["role": "assistant", "content": .array(content)]) }
+        let appended = lock.withLock { () -> Bool in
+            guard messageEpoch == epoch else { return false }
+            messages.append(["role": "assistant", "content": .array(content)])
+            return true
+        }
+        guard appended else { throw CancellationError() }
 
         var turn = ModelTurn(text: "", toolCalls: [])
         for block in content {
@@ -173,8 +240,10 @@ final class AnthropicBackend: LLMBackend, @unchecked Sendable {
 final class OpenAICompatibleBackend: LLMBackend, @unchecked Sendable {
     private let config: AIConfiguration
     private let lock = NSLock()
+    private let sendGate = AsyncGate()
     private var messages: [JSONValue] = []
     private var session = UUID().uuidString
+    private var messageEpoch = 0
 
     init(config: AIConfiguration) {
         self.config = config
@@ -217,14 +286,24 @@ final class OpenAICompatibleBackend: LLMBackend, @unchecked Sendable {
         lock.withLock {
             messages.removeAll()
             session = UUID().uuidString
+            messageEpoch += 1
         }
     }
 
     func send(system: String, tools: [ToolSpec], onDelta: ReplyHandler?) async throws -> ModelTurn {
+        await sendGate.acquire()
+        defer { sendGate.release() }
+        try Task.checkCancellation()
+        return try await performSend(system: system, tools: tools, onDelta: onDelta)
+    }
+
+    private func performSend(system: String, tools: [ToolSpec], onDelta: ReplyHandler?) async throws -> ModelTurn {
         let base = config.baseURL.hasSuffix("/") ? String(config.baseURL.dropLast()) : config.baseURL
         guard let url = URL(string: base + "/chat/completions") else { throw LLMError.invalidURL }
 
-        let history = lock.withLock { messages }
+        let snapshot = lock.withLock { (messages, messageEpoch) }
+        let history = snapshot.0
+        let epoch = snapshot.1
         var body: [String: JSONValue] = [
             "model": .string(config.model),
             "messages": .array([["role": "system", "content": .string(system)]] + history),
@@ -240,10 +319,11 @@ final class OpenAICompatibleBackend: LLMBackend, @unchecked Sendable {
         let response: JSONValue
         do {
             response = try await streamPost(url, headers: headers, body: .object(body), format: .chatCompletions, onDelta: metrics.wrap(onDelta))
-        } catch LLMError.http(400, _) where AssistantAttachments.containsMedia(history) {
+        } catch LLMError.http(400, let detail) where isMediaUnsupported(detail) && AssistantAttachments.containsMedia(history) {
+            guard lock.withLock({ messageEpoch == epoch }) else { throw CancellationError() }
             // Text-only models (DeepSeek and others) reject image parts.
             lock.withLock { messages = AssistantAttachments.withoutMedia(messages, textType: "text") }
-            var turn = try await send(system: system, tools: tools, onDelta: onDelta)
+            var turn = try await performSend(system: system, tools: tools, onDelta: onDelta)
             turn.notice = [AssistantAttachments.unsupportedNotice, turn.notice].compactMap { $0 }.joined(separator: "\n")
             return turn
         }
@@ -259,7 +339,12 @@ final class OpenAICompatibleBackend: LLMBackend, @unchecked Sendable {
             if object["content"] == nil { object["content"] = .null }
             stored = .object(object)
         }
-        lock.withLock { messages.append(stored) }
+        let appended = lock.withLock { () -> Bool in
+            guard messageEpoch == epoch else { return false }
+            messages.append(stored)
+            return true
+        }
+        guard appended else { throw CancellationError() }
 
         var turn = ModelTurn(text: message["content"]?.string ?? "", toolCalls: [])
         turn.thinking = message["reasoning_content"]?.string ?? message["reasoning"]?.string ?? ""
@@ -293,8 +378,10 @@ final class OpenAICompatibleBackend: LLMBackend, @unchecked Sendable {
 final class OpenAIResponsesBackend: LLMBackend, @unchecked Sendable {
     private let config: AIConfiguration
     private let lock = NSLock()
+    private let sendGate = AsyncGate()
     private var input: [JSONValue] = []
     private var session = UUID().uuidString
+    private var messageEpoch = 0
     /// Off once a service turns down encrypted reasoning.
     private var carriesReasoning = true
     /// Off once a service (or a model that doesn't reason) turns down reasoning summaries.
@@ -340,17 +427,27 @@ final class OpenAIResponsesBackend: LLMBackend, @unchecked Sendable {
         lock.withLock {
             input.removeAll()
             session = UUID().uuidString
+            messageEpoch += 1
         }
     }
 
     func send(system: String, tools: [ToolSpec], onDelta: ReplyHandler?) async throws -> ModelTurn {
+        await sendGate.acquire()
+        defer { sendGate.release() }
+        try Task.checkCancellation()
+        return try await performSend(system: system, tools: tools, onDelta: onDelta)
+    }
+
+    private func performSend(system: String, tools: [ToolSpec], onDelta: ReplyHandler?) async throws -> ModelTurn {
         let base = config.baseURL.hasSuffix("/") ? String(config.baseURL.dropLast()) : config.baseURL
         guard let url = URL(string: base + "/responses") else { throw LLMError.invalidURL }
 
+        let snapshot = lock.withLock { (input, messageEpoch) }
+        let epoch = snapshot.1
         var body: [String: JSONValue] = [
             "model": .string(config.model),
             "instructions": .string(system),
-            "input": .array(lock.withLock { input }),
+            "input": .array(snapshot.0),
             "store": false,
         ]
         if !tools.isEmpty {
@@ -373,18 +470,21 @@ final class OpenAIResponsesBackend: LLMBackend, @unchecked Sendable {
         do {
             response = try await streamPost(url, headers: headers, body: .object(body), format: .responses, onDelta: metrics.wrap(onDelta))
         } catch LLMError.http(400, let detail) where summary && (detail.contains("summar") || detail.contains("reasoning")) {
+            guard lock.withLock({ messageEpoch == epoch }) else { throw CancellationError() }
             // If it was the encrypted reasoning after all, the retry ends up in the case below.
             lock.withLock { asksSummary = false }
-            return try await send(system: system, tools: tools, onDelta: onDelta)
+            return try await performSend(system: system, tools: tools, onDelta: onDelta)
         } catch LLMError.http(400, let detail) where reasoning && (detail.contains("include") || detail.contains("encrypted")) {
+            guard lock.withLock({ messageEpoch == epoch }) else { throw CancellationError() }
             lock.withLock {
                 carriesReasoning = false
                 input = input.filter { $0["type"]?.string != "reasoning" }
             }
-            return try await send(system: system, tools: tools, onDelta: onDelta)
-        } catch LLMError.http(400, _) where AssistantAttachments.containsMedia(lock.withLock { input }) {
+            return try await performSend(system: system, tools: tools, onDelta: onDelta)
+        } catch LLMError.http(400, let detail) where isMediaUnsupported(detail) && AssistantAttachments.containsMedia(lock.withLock { input }) {
+            guard lock.withLock({ messageEpoch == epoch }) else { throw CancellationError() }
             lock.withLock { input = AssistantAttachments.withoutMedia(input, textType: "input_text") }
-            var turn = try await send(system: system, tools: tools, onDelta: onDelta)
+            var turn = try await performSend(system: system, tools: tools, onDelta: onDelta)
             turn.notice = [AssistantAttachments.unsupportedNotice, turn.notice].compactMap { $0 }.joined(separator: "\n")
             return turn
         }
@@ -418,7 +518,12 @@ final class OpenAIResponsesBackend: LLMBackend, @unchecked Sendable {
                 continue
             }
         }
-        lock.withLock { input += replay }
+        let appended = lock.withLock { () -> Bool in
+            guard messageEpoch == epoch else { return false }
+            input += replay
+            return true
+        }
+        guard appended else { throw CancellationError() }
         if let usage = response["usage"] {
             let inputTokens = usage["input_tokens"]?.int
             let outputTokens = usage["output_tokens"]?.int

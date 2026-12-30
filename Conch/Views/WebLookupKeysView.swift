@@ -10,6 +10,7 @@ struct WebLookupKeysView: View {
     @State private var hasJina = false
     @State private var results: [String] = []
     @State private var checking = false
+    @State private var errorMessage: String?
 
     var body: some View {
         DisclosureGroup(isExpanded: $expanded) {
@@ -19,6 +20,11 @@ struct WebLookupKeysView: View {
                     .foregroundStyle(.secondary)
                 keyField("Exa（dashboard.exa.ai）", text: $exa, saved: $hasExa, account: WebLookup.exaKeyAccount)
                 keyField("Jina（jina.ai）", text: $jina, saved: $hasJina, account: WebLookup.jinaKeyAccount)
+                if let errorMessage {
+                    Text(errorMessage)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
                 HStack(alignment: .top) {
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach(results, id: \.self) { Text(verbatim: $0) }
@@ -75,9 +81,15 @@ struct WebLookupKeysView: View {
     }
 
     private func saveAndCheck() async {
-        for (text, account) in [(exa, WebLookup.exaKeyAccount), (jina, WebLookup.jinaKeyAccount)] {
-            let key = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !key.isEmpty { try? Keychain.set(key, for: account) }
+        errorMessage = nil
+        do {
+            for (text, account) in [(exa, WebLookup.exaKeyAccount), (jina, WebLookup.jinaKeyAccount)] {
+                let key = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !key.isEmpty { try Keychain.set(key, for: account) }
+            }
+        } catch {
+            errorMessage = "保存 Key 失败：\(error.localizedDescription)"
+            return
         }
         exa = ""
         jina = ""
