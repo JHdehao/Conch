@@ -4,6 +4,16 @@ Native GPU-accelerated cross-platform desktop companion for [Conch](../README.md
 
 ## Supported Platforms
 
+<p align="center">
+  <img src="../docs/screenshots/desktop-hub.png" width="48%" alt="Fleet Hub">
+  <img src="../docs/screenshots/desktop-chat.png" width="48%" alt="Workspace & Approvals">
+</p>
+<p align="center">
+  <img src="../docs/screenshots/desktop-room.png" width="76%" alt="Multi-Agent Discussion Room">
+</p>
+
+<sub>Captured with <code>conch-rune --demo --demo-screen {hub,chat,room}</code> (offline synthetic data, zero private hosts).</sub>
+
 | Platform | Architectures | Control Plane | Prebuilt CI Artifact |
 | --- | --- | --- | --- |
 | **Linux** | `x86_64`, `aarch64` | Unix Domain Socket (`~/.conch/rune-ctl.sock`) | `conch-rune-linux-{x86_64,aarch64}.tar.gz` |

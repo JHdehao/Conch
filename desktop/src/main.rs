@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod ctl;
+mod demo;
 mod desktop;
 mod memory;
 mod model;
@@ -1120,6 +1121,8 @@ fn main() {
         }
     }
 
+    let demo_screen = demo::parse_demo_args(&args);
+
     let mut spec = AppSpec::new(
         "Conch · Native",
         (1320.0, 860.0),
@@ -1135,10 +1138,14 @@ fn main() {
     let ctl_handle = handle.clone();
     let desktop_bridge = desktop::init(gui_handle);
     let init_desktop = desktop_bridge.clone();
+    let is_demo = demo_screen.is_some();
 
     app.init(move || {
         let mut st = State::new(Some(handle.clone()));
         st.desktop = Some(init_desktop.clone());
+        if let Some(screen) = demo_screen {
+            demo::populate_demo_state(&mut st, screen);
+        }
         st
     })
     .on_popup_menu(|st: &mut State, req: PopupMenuRequest, _tx: &mut Tx| {
@@ -1156,11 +1163,17 @@ fn main() {
         }
     })
     .on_ready(move |_| {
-        let _sock = ctl::start_control_server(ctl_handle.clone());
-        ready_handle.update(|s, tx| {
+        let _sock = if is_demo {
+            None
+        } else {
+            Some(ctl::start_control_server(ctl_handle.clone()))
+        };
+        ready_handle.update(move |s, tx| {
             let (sans, mono) = s.font_style.families();
             tx.set_font_families(sans, mono);
-            s.probe_all_hosts();
+            if !is_demo {
+                s.probe_all_hosts();
+            }
             tx.instant();
         });
     })
@@ -1168,7 +1181,9 @@ fn main() {
     .on_key_capture(view::on_key_preview)
     .run();
     // GUI 退出时若独立无头守护存活，自动将 rune-ctl.sock 软链恢复指回无头守护
-    ctl::restore_headless_symlink_if_alive();
+    if !is_demo {
+        ctl::restore_headless_symlink_if_alive();
+    }
 }
 
 #[cfg(test)]
