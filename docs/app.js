@@ -112,6 +112,7 @@
       final_title: "Your whole stack,<br>always in your pocket.",
       final_sub: "Free and open source under GPL 3.0. No account, no telemetry, no relay server.",
       ft_releases: "Releases",
+      ft_changelog: "Changelog",
       ft_contrib: "Contributing",
       ft_security: "Security",
       ft_conduct: "Code of Conduct",
@@ -129,19 +130,19 @@
       hero_pill: "iOS · SSH/Mosh · Tailscale · GPL 3.0",
       hero_title: "装进口袋的<br>AI 编程与运维全能台。",
       hero_sub:
-        "用 iPhone 直连驾驶 Claude Code、Codex 与 ACP，自带锁屏灵动岛实时进度、内置用户态 Tailscale、原生终端、VNC 远程桌面、Linux 实时监控、内联文档与 3D 预览，以及 BYOK MCP 助手。回到工位时，按需搭配轻量桌面伴侣即可。",
+        "用 iPhone 直连驾驶 Claude Code、Codex 与 ACP，自带锁屏灵动岛实时进度、内置用户态 Tailscale、原生终端、VNC 远程桌面、Linux 实时监控、内联文档与 3D 预览，以及自带密钥的 MCP 助手。回到工位时，按需搭配轻量桌面伴侣即可。",
       cta_primary: "下载 iOS 版 Conch",
       hero_proof_note: "免费开源 · 查看 GitHub 仓库",
       film_caption: "Conch v0.2.0 发布宣传片 · 1080p60 · 32 秒",
       mob_eyebrow: "主力客户端 · iPhone 与 iPad",
       mob_title: "为单手掌控而生，而不是把终端缩小。",
       mob_sub: "全部截图取自内置离线演示模式，使用虚构主机与项目数据，不含任何真实凭证。",
-      ios_chat_title: "对话、Diff 与随时插话",
-      ios_chat_desc: "审阅高亮 Diff、Git Worktree 面板、逐轮计费统计，运行中随时插话纠偏。",
+      ios_chat_title: "对话、代码变更与随时插话",
+      ios_chat_desc: "审阅高亮代码变更、Git 工作树面板、逐轮计费统计，运行中随时插话纠偏。",
       ios_approval_title: "内联工具审批",
       ios_approval_desc: "一键允许一次、本会话放行或拒绝，锁屏与灵动岛状态同步更新。",
       ios_plan_title: "计划确认与提问卡片",
-      ios_plan_desc: "审阅架构方案并回答 AskUserQuestion，离开电脑照常推进任务。",
+      ios_plan_desc: "审阅架构方案并回答交互提问，离开电脑照常推进任务。",
       ios_agents_title: "多机代理收件箱",
       ios_agents_desc: "在多台 SSH 与 Tailscale 主机间瞬切 claude、codex 与 ACP 会话。",
       cap_eyebrow: "手机端硬核能力",
@@ -149,24 +150,24 @@
       cap_sub: "以下全部功能原生运行在 iPhone 与 iPad 上，零中继服务器，远端主机什么都不用装。",
       cap_1_title: "编程代理与富媒体预览",
       cap_1_desc:
-        "驱动 claude、codex、ACP 与 Shell，支持斜杠命令、/model、@ 文件补全与随时插话；内置 PDF、Word、PPT、Excel（QuickLook）以及 3D GLB、音频和 HTML 内联卡片。",
+        "驱动 claude、codex、ACP 与终端，支持斜杠命令、/model、@ 文件补全与随时插话；内置 PDF、Word、PPT、Excel（系统预览）以及 3D GLB、音频和 HTML 内联卡片。",
       cap_2_title: "锁屏与灵动岛实时活动",
       cap_2_desc:
-        "Live Activities 在锁屏与灵动岛实时展示当前执行步骤与耗时，主屏幕小组件随时盯住每台服务器的状态。",
+        "实时活动在锁屏与灵动岛动态展示当前执行步骤与耗时，主屏幕小组件随时盯住每台服务器的状态。",
       cap_3_title: "自研 Mosh 与用户态 Tailscale",
       cap_3_desc:
         "自研 Mosh、自动 tmux、断线字节偏移续读、半死 SSH 看门狗与历史 gzip 传输；内置用户态 Tailscale 不占系统 VPN 槽位，自带 SSH 端口转发隧道。",
       cap_4_title: "原生终端、VNC 与服务器监控",
       cap_4_desc:
-        "SwiftTerm 原生滚动终端、内置 RFB/VNC 远程桌面、无需远端安装的 /proc 实时 Linux 监控（CPU、内存、磁盘、网络与 Top 进程）以及应用内浏览器。",
-      cap_5_title: "BYOK AI 助手与 MCP 中心",
+        "SwiftTerm 原生滚动终端、内置 RFB/VNC 远程桌面、无需远端安装的 /proc 实时 Linux 监控（处理器、内存、磁盘、网络与高负载进程）以及应用内浏览器。",
+      cap_5_title: "自带密钥 AI 助手与 MCP 中心",
       cap_5_desc:
-        "内置多配置自带 Key 的 AI 助手、MCP Server 中心、网页搜索与抓取、浏览器自动化、文件工具，以及一键交接给远端编程代理。",
+        "内置多配置自带密钥的 AI 助手、MCP 服务中心、网页搜索与抓取、浏览器自动化、文件工具，以及一键交接给远端编程代理。",
       cap_6_title: "端到端加密分享与三语本地化",
       cap_6_desc:
         "设备间端到端加密同步服务器与配置；原生支持简体中文、英文与繁体中文，并内置离线演示模式随时体验。",
       tagline_statement:
-        "把电脑留在包里。锁屏直接放行工具调用，通勤路上审阅 Diff，让每台服务器触手可及。",
+        "把电脑留在包里。锁屏直接放行工具调用，通勤路上审阅代码变更，让每台服务器触手可及。",
       comp_eyebrow: "可选桌面伴侣",
       comp_title: "回到工位？按需搭配轻量桌面伴侣。",
       comp_sub:
@@ -175,8 +176,8 @@
       tab_chat: "审批工作区",
       tab_room: "讨论室",
       cap_hub: "配合手机，在桌面大屏实时追踪 Linux、macOS 与边缘节点上的运行中与待审批任务。",
-      cap_chat: "内联工具审批卡片、计划确认、高亮 Diff 审阅以及与手机端的瞬时同步。",
-      cap_room: "支持 @mention 路由、增量上下文投递与可执行交接的多代理讨论室。",
+      cap_chat: "内联工具审批卡片、计划确认、高亮代码变更审阅以及与手机端的瞬时同步。",
+      cap_room: "支持 @ 提及路由、增量上下文投递与可执行交接的多代理讨论室。",
       how_eyebrow: "工作原理",
       how_title: "三步从你的手机开始。",
       step_1_title: "在 iPhone 安装 Conch",
@@ -194,7 +195,7 @@
       dl_badge_primary: "主力端",
       dl_apple_desc:
         "完全独立的 SwiftUI 客户端，内置 SSH、Mosh、Tailscale、终端、VNC、服务器监控与 AI 代理控制台，同时提供原生 macOS arm64 包。",
-      dl_btn_releases: "打开 GitHub Releases",
+      dl_btn_releases: "打开 GitHub 发布页",
       dl_desk_title: "桌面伴侣",
       dl_badge_optional: "可选",
       dl_desk_desc:
@@ -209,7 +210,7 @@
       faq_title: "安装前最关心的六个问题。",
       faq_q1: "可以只用 iPhone 版、完全不装电脑端吗？",
       faq_a1:
-        "完全可以。iOS 版独立内置 SSH、Mosh、用户态 Tailscale、SwiftTerm 终端、VNC 远程桌面、Linux 监控、BYOK 助手与 AI 代理控制台，电脑端纯属可选伴侣。",
+        "完全可以。iOS 版独立内置 SSH、Mosh、用户态 Tailscale、SwiftTerm 终端、VNC 远程桌面、Linux 监控、自带密钥助手与 AI 代理控制台，电脑端纯属可选伴侣。",
       faq_q2: "远端服务器需要安装守护进程或监控插件吗？",
       faq_a2:
         "不需要。Conch 只走标准 SSH，直接读取 /proc 展示 Linux 实时指标，并驱动远端 PATH 中已有的 claude、codex、ACP 与 tmux。",
@@ -228,6 +229,7 @@
       final_title: "你的整套工程环境，<br>随时装在口袋里。",
       final_sub: "GPL 3.0 免费开源。无需账号，无遥测，无中继服务器。",
       ft_releases: "版本发布",
+      ft_changelog: "更新日志",
       ft_contrib: "参与贡献",
       ft_security: "安全策略",
       ft_conduct: "行为准则",
