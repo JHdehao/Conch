@@ -3,6 +3,7 @@
 import Foundation
 import UIKit
 
+#if CONCH_HAS_SCULTA
 // sculta-core 的 C ABI（crates/sculta-wasm/src/lib.rs，#[no_mangle] extern "C"）
 @_silgen_name("sculta_alloc") private func sculta_alloc(_ len: Int) -> UnsafeMutablePointer<UInt8>?
 @_silgen_name("sculta_dealloc") private func sculta_dealloc(_ ptr: UnsafeMutablePointer<UInt8>?, _ len: Int)
@@ -23,6 +24,7 @@ import UIKit
     _ part: UnsafePointer<UInt8>?, _ partLen: Int, _ size: UInt32) -> UInt32
 @_silgen_name("sculta_session_invariants") private func sculta_session_invariants(
     _ id: UInt32, _ part: UnsafePointer<UInt8>?, _ partLen: Int) -> UInt32
+#endif
 
 enum ScultaError: LocalizedError {
     case message(String)
@@ -115,18 +117,25 @@ final class ScultaEngine {
     init() {
         let worker = ScultaWorker()
         self.worker = worker
+        #if CONCH_HAS_SCULTA
         self.id = (try? worker.run { sculta_session_new() }) ?? 0
+        #else
+        self.id = 0
+        #endif
     }
 
     deinit {
+        #if CONCH_HAS_SCULTA
         let sessionID = id
         try? worker.run { sculta_session_free(sessionID) }
+        #endif
         worker.stop()
     }
 
     /// 执行 Sculta-Pipe 脚本，返回人类可读的文本观察（或抛错）
     @discardableResult
     func eval(_ script: String, strict: Bool = true, resetFirst: Bool = false) throws -> String {
+        #if CONCH_HAS_SCULTA
         let bytes = Array(script.utf8)
         let sessionID = id
         let raw: String = try worker.run {
@@ -148,10 +157,14 @@ final class ScultaEngine {
         }
         lastObservation = raw
         return raw
+        #else
+        throw ScultaError.message("Sculta 3D CAD engine is not bundled in this public build.")
+        #endif
     }
 
     /// 导出网格：glb / obj / stl / 3mf / step / svg / png
     func export(format: String, part: String? = nil, size: UInt32 = 1024) throws -> Data {
+        #if CONCH_HAS_SCULTA
         let ext = Array(format.lowercased().utf8)
         let p = Array((part ?? "").utf8)
         let sessionID = id
@@ -163,9 +176,13 @@ final class ScultaEngine {
             try Self.checkErr()
             return data
         }
+        #else
+        throw ScultaError.message("Sculta 3D CAD engine is not bundled in this public build.")
+        #endif
     }
 
     func inspect() throws -> String {
+        #if CONCH_HAS_SCULTA
         let sessionID = id
         let raw: String = try worker.run {
             _ = sculta_session_inspect(sessionID)
@@ -174,19 +191,30 @@ final class ScultaEngine {
             return raw
         }
         return decodeObservation(raw)?.text ?? raw
+        #else
+        throw ScultaError.message("Sculta 3D CAD engine is not bundled in this public build.")
+        #endif
     }
 
     @discardableResult
     func tx(_ action: String, tag: String = "") throws -> String {
+        #if CONCH_HAS_SCULTA
         let sessionID = id
         return try worker.run { try Self.txRaw(sessionID, action, tag: tag) }
+        #else
+        throw ScultaError.message("Sculta 3D CAD engine is not bundled in this public build.")
+        #endif
     }
 
     func spec() -> String {
+        #if CONCH_HAS_SCULTA
         (try? worker.run {
             _ = sculta_spec(0, 0)
             return Self.consumeResult()
         }) ?? ""
+        #else
+        "Sculta 3D CAD engine is not bundled in this public build."
+        #endif
     }
 
     /// Tier-1 进阶语法按需加载（与 sculta-lang/src/lib.rs spec_topic 对齐）
@@ -229,6 +257,7 @@ final class ScultaEngine {
     }
 
     func invariants(part: String? = nil) throws -> String {
+        #if CONCH_HAS_SCULTA
         let p = Array((part ?? "").utf8)
         let sessionID = id
         return try worker.run {
@@ -237,6 +266,9 @@ final class ScultaEngine {
             try Self.checkErr()
             return s
         }
+        #else
+        throw ScultaError.message("Sculta 3D CAD engine is not bundled in this public build.")
+        #endif
     }
 
     /// 渲染四视图或裁出单象限特写视图（front / right / top / iso），供 VLM 视觉自审。
@@ -271,6 +303,7 @@ final class ScultaEngine {
         return try? JSONDecoder().decode(ScultaObservation.self, from: data)
     }
 
+    #if CONCH_HAS_SCULTA
     private static func txRaw(_ id: UInt32, _ action: String, tag: String = "") throws -> String {
         let a = Array(action.utf8), t = Array(tag.utf8)
         let s: String = a.withUnsafeBufferPointer { ab in
@@ -292,6 +325,7 @@ final class ScultaEngine {
     private static func checkErr() throws {
         if sculta_result_is_err() != 0 { throw ScultaError.message(consumeResult()) }
     }
+    #endif
 }
 
 #endif
