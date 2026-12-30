@@ -54,18 +54,33 @@
       op_title: "Say the parameters. Let it configure, orchestrate, and fix.",
       op_sub:
         "More than a chat tab: Conch ships an on device AI operator with automatic host setup, built in Linux and phone controls, cross host agent orchestration, and fault diagnostics guarded by command risk checks.",
+      op_tab_host: "Auto host setup",
+      op_tab_doctor: "Phone and server doctor",
+      op_tab_control: "Local Linux and phone",
+      op_tab_orch: "Orchestrate all agents",
+      op_console_title: "Built in operator",
+      op_console_meta: "load_tools on demand · ~70% fewer first turn tokens",
+      op_you_label: "You",
+      op_groups_label: "7 on demand tool groups",
+      grp_ssh: "SSH and desktop",
+      grp_device: "Device status",
+      grp_phone: "Phone control",
+      grp_documents: "Documents and files",
+      grp_browser: "Built in browser",
+      grp_sculta: "3D CAD",
+      grp_mcp: "MCP hub",
       op_1_title: "Automatic host setup",
       op_1_desc:
-        "Tell the assistant your host address, port, user, key, or Tailscale node. It creates the profile and verifies connectivity so you skip repetitive forms.",
+        "Tell the assistant your host address, port, user, or Tailscale node. It calls add_server and configure_remote_desktop to detect TailRemote WebRTC and VNC while keeping passwords out of chat.",
       op_2_title: "Built in Linux and phone control",
       op_2_desc:
-        "Includes a local Linux runtime and on device phone control tools. The assistant executes scripts locally, inspects the screen, and drives actions directly.",
+        "Includes a local Linux runtime (linux_run) and on device phone control tools to read the screen, tap, batch across apps, run Shortcuts, and inspect battery or network state.",
       op_3_title: "Orchestrate every coding agent",
       op_3_desc:
-        "Coordinate claude, codex, and ACP agents across all your machines from one prompt, protected by command risk guards and explicit approval prompts.",
+        "Coordinate claude, codex, agy, freehand, pi, and dsh across your machines with ask_coding_agent, SFTP file transfer, and explicit confirmation before risky commands.",
       op_4_title: "Diagnose phone and server faults",
       op_4_desc:
-        "Built in connection and system doctors isolate phone network issues, Tailscale routes, SSH handshakes, disk pressure, or stuck processes and propose fixes.",
+        "Checks local device state and active terminal errors first, then runs layered diagnose_connection checks across Tailscale, DNS, TCP ports, SSH handshakes, and host keys.",
       tagline_statement:
         "Leave your laptop in the bag. Approve tools on Lock Screen, inspect diffs in transit, and keep every server one tap away.",
       comp_eyebrow: "Optional desktop companion",
@@ -188,18 +203,33 @@
       op_title: "说出参数就行。配置、编排与排障，交给内置助手。",
       op_sub:
         "不只是聊天窗口：Conch 内置随身运维总控，支持对话自动配置主机、本地 Linux 与手机控制、跨机代理统一编排，以及带命令风控守护的故障排查。",
-      op_1_title: "一句话自动配置主机",
+      op_tab_host: "一句话配主机",
+      op_tab_doctor: "手机与服务器排障",
+      op_tab_control: "本地 Linux 与手机控制",
+      op_tab_orch: "编排所有编程代理",
+      op_console_title: "内置助手控制台",
+      op_console_meta: "load_tools 按需加载 · 省约 70% 上下文",
+      op_you_label: "你",
+      op_groups_label: "7 大按需工具组",
+      grp_ssh: "SSH 与远程桌面",
+      grp_device: "本机状态",
+      grp_phone: "手机跨 App 操控",
+      grp_documents: "文档与互传",
+      grp_browser: "内置浏览器",
+      grp_sculta: "3D CAD 建模",
+      grp_mcp: "MCP 扩展中心",
+      op_1_title: "说出参数自动配主机",
       op_1_desc:
-        "告诉助手主机地址、端口、用户、密钥或 Tailscale 节点，自动创建连接配置并完成连通测试，告别繁琐表单填写。",
-      op_2_title: "自带本地 Linux 与手机控制",
+        "直接告诉助手主机地址、端口、用户或 Tailscale 节点，自动调用 add_server 与 configure_remote_desktop 探测 TailRemote WebRTC 和备用 VNC，密码绝不经聊天泄露。",
+      op_2_title: "自带本地 Linux 与手机操控",
       op_2_desc:
-        "内置轻量 Linux 运行环境与手机控制工具，助手可在手机本地直接执行脚本、查看屏幕并联动完成操作。",
+        "内置轻量 Linux 运行环境（linux_run），并支持读屏、点击、批量跨 App 操控这台 iPhone、运行快捷指令与读取电量及网络状态。",
       op_3_title: "统一编排所有编程代理",
       op_3_desc:
-        "由内置助手统筹调度多台机器上的 claude、codex 与 ACP 代理，自带危险命令风控与授权确认，安全可控。",
-      op_4_title: "排查手机与服务器故障",
+        "通过 ask_coding_agent 统筹调度多台机器上的 claude、codex、agy、freehand、pi、dsh，配合 SFTP 文件互传与危险命令风控授权。",
+      op_4_title: "逐层排查手机与服务器故障",
       op_4_desc:
-        "内置连接与系统诊断工具，自动定位手机网络、Tailscale 路由、SSH 握手、磁盘占用与异常进程，并给出修复动作。",
+        "先查本机状态与当前终端报错，再执行 diagnose_connection 逐层诊断 Tailscale、DNS、TCP 端口、SSH 握手与主机指纹，能修的直接修好。",
       tagline_statement:
         "把电脑留在包里。锁屏直接放行工具调用，通勤路上审阅代码变更，让每台服务器触手可及。",
       comp_eyebrow: "可选桌面伴侣",
@@ -355,6 +385,230 @@
   window.addEventListener("scroll", onScroll, { passive: true });
   window.addEventListener("resize", onScroll, { passive: true });
 
+  const OP_SCENARIOS = {
+    en: {
+      host: {
+        prompt: '"Add 100.64.0.8 port 22 user dev and configure remote desktop too."',
+        groups: ["ssh"],
+        steps: [
+          {
+            tool: "add_server",
+            desc: "Saved host parameters (100.64.0.8 · port 22 · user dev). Passwords stay out of chat and prompt securely in Keychain on connect.",
+            status: "Saved",
+          },
+          {
+            tool: "configure_remote_desktop (action=detect)",
+            desc: "Probed TailRemote WebRTC and fallback VNC over SSH without creating a duplicate VNC card.",
+            status: "Detected",
+          },
+          {
+            tool: "connect",
+            desc: "Opened terminal tab and confirmed live SSH session.",
+            status: "Connected",
+          },
+        ],
+      },
+      doctor: {
+        prompt: '"dev-linux stopped connecting. Check whether it is my phone or the server."',
+        groups: ["ssh", "device"],
+        steps: [
+          {
+            tool: "get_app_state + device_status",
+            desc: "Checked iPhone network, battery, built in Tailscale state, and recent terminal errors.",
+            status: "Checked",
+          },
+          {
+            tool: "diagnose_connection",
+            desc: "Layered probe: Tailscale → DNS → TCP port → SSH banner → host key → login.",
+            status: "Located",
+          },
+          {
+            tool: "update_server / run_remote_command",
+            desc: "Repaired mismatched port or stale host fingerprint directly after confirmation.",
+            status: "Fixed",
+          },
+        ],
+      },
+      control: {
+        prompt: '"Run the check script in local Linux, then open the target app on my iPhone."',
+        groups: ["phone", "device"],
+        steps: [
+          {
+            tool: "linux_run",
+            desc: "Executed verification script inside Conch's built in local Linux environment.",
+            status: "Passed",
+          },
+          {
+            tool: "phone_launch + phone_observe",
+            desc: "Launched the target app by name and inspected on screen controls.",
+            status: "Observed",
+          },
+          {
+            tool: "phone_batch",
+            desc: "Completed tap, input, and scroll sequence; risky actions always ask for approval first.",
+            status: "Completed",
+          },
+        ],
+      },
+      orchestrate: {
+        prompt: '"Send this log to gpu-worker and have Claude Code and Codex fix the failing tests."',
+        groups: ["ssh", "documents"],
+        steps: [
+          {
+            tool: "transfer_file",
+            desc: "Uploaded local log file over SFTP to the remote project workspace.",
+            status: "Uploaded",
+          },
+          {
+            tool: "ask_coding_agent",
+            desc: "Dispatched claude, codex, agy, freehand, pi, or dsh sessions on the remote host.",
+            status: "Running",
+          },
+          {
+            tool: "read_terminal",
+            desc: "Monitored test output while CommandRisk guards pause destructive commands for consent.",
+            status: "Verified",
+          },
+        ],
+      },
+    },
+    zh: {
+      host: {
+        prompt: "“帮我加上 100.64.0.8，端口 22，用户 dev，顺便把远程桌面也配好。”",
+        groups: ["ssh"],
+        steps: [
+          {
+            tool: "add_server",
+            desc: "自动写入主机地址、端口与用户名；密码绝不经聊天索取，连接时弹出安全框并存入钥匙串。",
+            status: "已保存",
+          },
+          {
+            tool: "configure_remote_desktop (action=detect)",
+            desc: "经 SSH 自动探测远端 TailRemote WebRTC 与备用 VNC 地址，不重复建卡。",
+            status: "已探测",
+          },
+          {
+            tool: "connect",
+            desc: "拉起终端标签页并验证 SSH 会话连通。",
+            status: "已连通",
+          },
+        ],
+      },
+      doctor: {
+        prompt: "“dev-linux 突然连不上了，帮我查下是手机网络还是服务器问题。”",
+        groups: ["ssh", "device"],
+        steps: [
+          {
+            tool: "get_app_state + device_status",
+            desc: "读取本机电量、网络、内置 Tailscale 运行状态及终端最近报错。",
+            status: "已巡检",
+          },
+          {
+            tool: "diagnose_connection",
+            desc: "逐层诊断：Tailscale → DNS → TCP 端口 → SSH 握手 → 主机指纹 → 登录验证。",
+            status: "已定位",
+          },
+          {
+            tool: "update_server / run_remote_command",
+            desc: "自动修正错误端口、用户名或旧指纹，并在授权后执行修复命令。",
+            status: "已修复",
+          },
+        ],
+      },
+      control: {
+        prompt: "“先在本地 Linux 跑一下校验脚本，再打开手机里的目标 App 截图给我看。”",
+        groups: ["phone", "device"],
+        steps: [
+          {
+            tool: "linux_run",
+            desc: "在内置轻量 Linux 运行环境中直接执行校验脚本并取回输出。",
+            status: "已通过",
+          },
+          {
+            tool: "phone_launch + phone_observe",
+            desc: "按名称启动本机目标 App 并读屏识别控件编号与布局。",
+            status: "已读屏",
+          },
+          {
+            tool: "phone_batch",
+            desc: "连续执行点击、输入与翻页；发送、删除、授权等敏感操作必先征得确认。",
+            status: "已完成",
+          },
+        ],
+      },
+      orchestrate: {
+        prompt: "“把这份日志传到 gpu-worker，让 Claude Code 和 Codex 一起排查并修复测试。”",
+        groups: ["ssh", "documents"],
+        steps: [
+          {
+            tool: "transfer_file",
+            desc: "经 SFTP 将本机日志文件安全传输至远端项目目录。",
+            status: "已上传",
+          },
+          {
+            tool: "ask_coding_agent",
+            desc: "统一调度远端 claude、codex、agy、freehand、pi 与 dsh 编程代理。",
+            status: "执行中",
+          },
+          {
+            tool: "read_terminal",
+            desc: "实时读取测试输出，高危命令自动由风控守卫拦截等待确认。",
+            status: "已验证",
+          },
+        ],
+      },
+    },
+  };
+
+  let currentOpTab = "host";
+
+  function renderOperatorScenario() {
+    const promptEl = document.getElementById("op-prompt-text");
+    const stepsEl = document.getElementById("op-steps");
+    if (!promptEl || !stepsEl) return;
+    const data = OP_SCENARIOS[currentLang][currentOpTab];
+    promptEl.textContent = data.prompt;
+    stepsEl.innerHTML = "";
+
+    data.steps.forEach((step) => {
+      const row = document.createElement("div");
+      row.className = "op-step";
+      row.innerHTML = `
+        <span class="op-check" aria-hidden="true">
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+        </span>
+        <div class="op-step-body">
+          <div class="op-step-tool"></div>
+          <div class="op-step-desc"></div>
+        </div>
+        <span class="op-step-status"></span>
+      `;
+      row.querySelector(".op-step-tool").textContent = step.tool;
+      row.querySelector(".op-step-desc").textContent = step.desc;
+      row.querySelector(".op-step-status").textContent = step.status;
+      stepsEl.appendChild(row);
+    });
+
+    document.querySelectorAll(".op-group-pill").forEach((pill) => {
+      const g = pill.getAttribute("data-group");
+      pill.classList.toggle("active", data.groups.includes(g));
+    });
+  }
+
+  document.querySelectorAll(".op-tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tab = btn.getAttribute("data-op-tab");
+      if (!tab) return;
+      currentOpTab = tab;
+      document.querySelectorAll(".op-tab").forEach((b) => {
+        const active = b === btn;
+        b.classList.toggle("active", active);
+        b.setAttribute("aria-selected", String(active));
+      });
+      renderOperatorScenario();
+    });
+  });
+
   function updateDesktopPreview() {
     const img = document.getElementById("desktop-preview");
     const cap = document.getElementById("desktop-caption");
@@ -396,6 +650,7 @@
     });
 
     updateDesktopPreview();
+    renderOperatorScenario();
     renderTagline(lang);
   }
 

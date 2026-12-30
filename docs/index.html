@@ -295,7 +295,7 @@
       </div>
     </section>
 
-    <!-- Section 3.5: Built-in AI Operator -->
+    <!-- Section 3.5: Built-in AI Operator (Native Bilingual Interactive Console) -->
     <section id="assistant" class="section reveal">
       <div class="container">
         <div class="section-head">
@@ -304,29 +304,66 @@
           <p class="section-sub" data-i18n="op_sub">More than a chat tab: Conch ships an on device AI operator with automatic host setup, built in Linux and phone controls, cross host agent orchestration, and fault diagnostics guarded by command risk checks.</p>
         </div>
 
-        <div class="assistant-stage">
-          <img src="assets/assistant-showcase.png" alt="Conch built in AI operator configuring a host, diagnosing SSH timeout, running local Linux and phone controls, and orchestrating coding agents" width="1920" height="800" loading="lazy">
+        <!-- 4 Real Scenario Tabs -->
+        <div class="tab-bar op-tabs" role="tablist" aria-label="Built in operator scenarios">
+          <button class="op-tab active" type="button" role="tab" aria-selected="true" data-op-tab="host" data-i18n="op_tab_host">Auto host setup</button>
+          <button class="op-tab" type="button" role="tab" aria-selected="false" data-op-tab="doctor" data-i18n="op_tab_doctor">Phone and server doctor</button>
+          <button class="op-tab" type="button" role="tab" aria-selected="false" data-op-tab="control" data-i18n="op_tab_control">Local Linux and phone</button>
+          <button class="op-tab" type="button" role="tab" aria-selected="false" data-op-tab="orchestrate" data-i18n="op_tab_orch">Orchestrate all agents</button>
+        </div>
+
+        <!-- Interactive Console Frame: outer 24px - padding 8px = inner 16px -->
+        <div class="op-console-outer">
+          <div class="op-console">
+            <div class="op-console-head">
+              <div class="op-console-brand">
+                <span class="status-dot" aria-hidden="true"></span>
+                <span data-i18n="op_console_title">Built in operator</span>
+              </div>
+              <span class="op-console-meta mono" data-i18n="op_console_meta">load_tools on demand · ~70% fewer first turn tokens</span>
+            </div>
+
+            <div class="op-prompt-row">
+              <span class="op-prompt-tag" data-i18n="op_you_label">You</span>
+              <p id="op-prompt-text" class="op-prompt-text"></p>
+            </div>
+
+            <div id="op-steps" class="op-steps" role="region" aria-live="polite"></div>
+
+            <div class="op-groups-bar">
+              <span class="op-groups-label" data-i18n="op_groups_label">7 on demand tool groups</span>
+              <div class="op-group-pills">
+                <span class="op-group-pill" data-group="ssh" data-i18n="grp_ssh">SSH and desktop</span>
+                <span class="op-group-pill" data-group="device" data-i18n="grp_device">Device status</span>
+                <span class="op-group-pill" data-group="phone" data-i18n="grp_phone">Phone control</span>
+                <span class="op-group-pill" data-group="documents" data-i18n="grp_documents">Documents and files</span>
+                <span class="op-group-pill" data-group="browser" data-i18n="grp_browser">Built in browser</span>
+                <span class="op-group-pill" data-group="sculta" data-i18n="grp_sculta">3D CAD</span>
+                <span class="op-group-pill" data-group="mcp" data-i18n="grp_mcp">MCP hub</span>
+              </div>
+            </div>
+          </div>
         </div>
 
         <div class="assistant-grid">
           <article class="assistant-card">
             <h3 data-i18n="op_1_title">Automatic host setup</h3>
-            <p data-i18n="op_1_desc">Tell the assistant your host address, port, user, key, or Tailscale node. It creates the profile and verifies connectivity so you skip repetitive forms.</p>
+            <p data-i18n="op_1_desc">Tell the assistant your host address, port, user, or Tailscale node. It calls add_server and configure_remote_desktop to detect TailRemote WebRTC and VNC while keeping passwords out of chat.</p>
           </article>
 
           <article class="assistant-card">
             <h3 data-i18n="op_2_title">Built in Linux and phone control</h3>
-            <p data-i18n="op_2_desc">Includes a local Linux runtime and on device phone control tools. The assistant executes scripts locally, inspects the screen, and drives actions directly.</p>
+            <p data-i18n="op_2_desc">Includes a local Linux runtime (linux_run) and on device phone control tools to read the screen, tap, batch across apps, run Shortcuts, and inspect battery or network state.</p>
           </article>
 
           <article class="assistant-card">
             <h3 data-i18n="op_3_title">Orchestrate every coding agent</h3>
-            <p data-i18n="op_3_desc">Coordinate claude, codex, and ACP agents across all your machines from one prompt, protected by command risk guards and explicit approval prompts.</p>
+            <p data-i18n="op_3_desc">Coordinate claude, codex, agy, freehand, pi, and dsh across your machines with ask_coding_agent, SFTP file transfer, and explicit confirmation before risky commands.</p>
           </article>
 
           <article class="assistant-card">
             <h3 data-i18n="op_4_title">Diagnose phone and server faults</h3>
-            <p data-i18n="op_4_desc">Built in connection and system doctors isolate phone network issues, Tailscale routes, SSH handshakes, disk pressure, or stuck processes and propose fixes.</p>
+            <p data-i18n="op_4_desc">Checks local device state and active terminal errors first, then runs layered diagnose_connection checks across Tailscale, DNS, TCP ports, SSH handshakes, and host keys.</p>
           </article>
         </div>
       </div>
