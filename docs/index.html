@@ -3,99 +3,169 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Conch — Cross-Platform SSH/Mosh Coding-Agent Workspace</title>
-  <meta name="description" content="Drive Claude Code, Codex, and multi-host coding agents from iPhone, macOS, Linux, and Windows — over plain SSH. No relay, no account, nothing required on remote servers.">
-  <meta name="theme-color" content="#0B0C0F">
+  <title>Conch — Drive every coding agent over plain SSH</title>
+  <meta name="description" content="A native workspace for Claude Code, Codex, and multi host coding agents across iPhone, macOS, Linux, and Windows. Plain SSH, zero relay, zero account, nothing installed on remote servers.">
+  <meta name="theme-color" content="#000000">
 
-  <!-- OpenGraph / Twitter -->
   <meta property="og:type" content="website">
-  <meta property="og:title" content="Conch v0.2.0 — Cross-Platform Coding-Agent Workspace">
-  <meta property="og:description" content="Drive Claude Code, Codex, and multi-host coding agents over plain SSH. No relay, no account, zero Electron.">
+  <meta property="og:title" content="Conch v0.2.0 — Drive every coding agent over plain SSH">
+  <meta property="og:description" content="Native SwiftUI on Apple and Rust + Rune on desktop. Plain SSH, zero relay, zero account, open source under GPL 3.0.">
   <meta property="og:url" content="https://jhdehao.github.io/Conch/">
   <meta property="og:image" content="https://jhdehao.github.io/Conch/screenshots/launch-poster.png">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Conch v0.2.0 — Cross-Platform Coding-Agent Workspace">
-  <meta name="twitter:description" content="Drive Claude Code, Codex, and multi-host coding agents over plain SSH. No relay, no account.">
+  <meta name="twitter:title" content="Conch v0.2.0 — Drive every coding agent over plain SSH">
+  <meta name="twitter:description" content="Native SwiftUI on Apple and Rust + Rune on desktop. Plain SSH, zero relay, zero account.">
   <meta name="twitter:image" content="https://jhdehao.github.io/Conch/screenshots/launch-poster.png">
 
   <link rel="icon" type="image/png" href="assets/icon.png">
   <link rel="apple-touch-icon" href="assets/icon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500&family=Geist:wght@400;500;600;700&display=swap">
   <link rel="stylesheet" href="styles.css">
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    "mainEntity": [
+      {
+        "@type": "Question",
+        "name": "Do I need to install a daemon or agent on my remote servers?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "No. Conch uses standard SSH and expects only your existing CLI tools (such as claude, codex, or tmux) on PATH. Nothing extra runs on remote hosts."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Does Conch require a vendor subscription or third party account?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "No. Because Conch drives local and remote CLIs directly over your own SSH connection, vendor subscriptions, API keys, and compatible custom endpoints all work identically."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Why is the iOS app shipped as an unsigned IPA?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Conch is not distributed on the App Store yet. Download Conch-unsigned.ipa from GitHub Releases and sign it locally with SideStore or AltStore using a free Apple ID."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "What happens when my phone switches networks or loses signal?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Conch includes a custom Mosh implementation, automatic tmux attachment, half dead SSH channel watchdogs, and byte offset resume so active sessions recover cleanly."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "How do approvals stay in sync between iPhone and desktop?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Both clients read and write the same remote session stream and byte offset FIFO envelope. Resolving a prompt on one device clears the matching card on the other automatically."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "What license does Conch use and does it collect telemetry?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Conch is open source under GPL 3.0. There is no telemetry, no relay server, and no external account. Demo screenshots use synthetic local data only."
+        }
+      }
+    ]
+  }
+  </script>
 </head>
 <body>
-  <header class="topbar">
-    <div class="container topbar-inner">
+  <a class="skip-link" href="#main" data-i18n="skip_link">Skip to main content</a>
+
+  <!-- Floating centered navigation -->
+  <header class="nav-shell">
+    <nav class="floating-nav" aria-label="Primary navigation">
       <a class="brand" href="#top" aria-label="Conch home">
-        <img src="assets/icon.png" alt="Conch icon" class="brand-icon" width="28" height="28">
+        <img src="assets/icon.png" alt="Conch logo" class="brand-icon" width="24" height="24">
         <span class="brand-name">Conch</span>
-        <span class="brand-ver">v0.2.0</span>
       </a>
 
-      <nav class="nav-links" aria-label="Primary navigation">
-        <a href="#film" data-i18n="nav_film">Film</a>
-        <a href="#showcase" data-i18n="nav_showcase">Showcase</a>
-        <a href="#architecture" data-i18n="nav_arch">Architecture</a>
-        <a href="#download" data-i18n="nav_download">Download</a>
-      </nav>
+      <div class="nav-links">
+        <a href="#film" data-nav="film" data-i18n="nav_film">Film</a>
+        <a href="#interface" data-nav="interface" data-i18n="nav_interface">Interface</a>
+        <a href="#how" data-nav="how" data-i18n="nav_how">How it works</a>
+        <a href="#faq" data-nav="faq" data-i18n="nav_faq">FAQ</a>
+      </div>
 
-      <div class="topbar-actions">
+      <div class="nav-actions">
         <button id="lang-toggle" class="lang-btn" type="button" aria-label="Switch language">
           <span class="lang-opt" data-lang-opt="en">EN</span>
-          <span class="lang-sep">/</span>
+          <span class="lang-sep" aria-hidden="true">/</span>
           <span class="lang-opt" data-lang-opt="zh">中文</span>
         </button>
-        <a class="gh-btn" href="https://github.com/JHdehao/Conch" target="_blank" rel="noopener noreferrer">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-            <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.11.78-.25.78-.55v-2.16c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.18 1.76 1.18 1.03 1.76 2.69 1.25 3.35.96.1-.74.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.18-3.09-.12-.29-.51-1.46.11-3.05 0 0 .97-.31 3.16 1.18a11.03 11.03 0 0 1 5.76 0c2.2-1.49 3.16-1.18 3.16-1.18.62 1.59.23 2.76.11 3.05.74.81 1.18 1.83 1.18 3.09 0 4.41-2.69 5.39-5.25 5.67.41.35.78 1.05.78 2.12v3.14c0 .31.21.66.79.55C20.21 21.39 23.5 17.08 23.5 12 23.5 5.65 18.35.5 12 .5Z"/>
-          </svg>
-          <span>GitHub</span>
-        </a>
+
+        <a class="nav-cta" href="#download" data-i18n="nav_download">Download</a>
+
+        <button id="menu-toggle" class="menu-toggle" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="mobile-drawer">
+          <span class="menu-line menu-line-top" aria-hidden="true"></span>
+          <span class="menu-line menu-line-bot" aria-hidden="true"></span>
+        </button>
       </div>
-    </div>
+    </nav>
   </header>
 
-  <main id="top">
+  <!-- Full height mobile navigation panel -->
+  <div id="mobile-drawer" class="mobile-drawer" hidden aria-hidden="true">
+    <div class="mobile-drawer-inner">
+      <a class="mobile-link" href="#film" data-i18n="nav_film">Film</a>
+      <a class="mobile-link" href="#interface" data-i18n="nav_interface">Interface</a>
+      <a class="mobile-link" href="#how" data-i18n="nav_how">How it works</a>
+      <a class="mobile-link" href="#faq" data-i18n="nav_faq">FAQ</a>
+      <a class="mobile-link" href="#download" data-i18n="nav_download">Download</a>
+      <div class="mobile-drawer-meta">
+        <button id="mobile-lang-toggle" class="btn-secondary mobile-lang-btn" type="button" data-i18n="mobile_lang_label">Switch to 中文</button>
+        <a class="mobile-repo-link" href="https://github.com/JHdehao/Conch" target="_blank" rel="noopener noreferrer" data-i18n="proof_repo">GitHub repository</a>
+      </div>
+    </div>
+  </div>
+
+  <main id="main">
     <!-- Hero -->
-    <section class="hero">
-      <div class="hero-glow" aria-hidden="true"></div>
+    <section id="top" class="hero">
       <div class="container hero-inner">
-        <div class="pill">
-          <span class="dot-live" aria-hidden="true"></span>
-          <span data-i18n="hero_pill">Plain SSH · No Relay · GPL-3.0</span>
-        </div>
+        <p class="proof-pill">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span data-i18n="hero_pill">GPL 3.0 · 7 native targets · No relay</span>
+        </p>
 
         <h1 class="hero-title" data-i18n-html="hero_title">
-          Drive coding agents everywhere.<br>
-          <span class="muted">Zero relay. Native speed.</span>
+          Drive every coding agent<br>over plain SSH.
         </h1>
 
         <p class="hero-sub" data-i18n="hero_sub">
-          A cross-platform workspace and SSH/Mosh client for Claude Code, Codex, and multi-host agents across iPhone, macOS, Linux, and Windows — straight over your own SSH connection, with nothing to install on remote servers.
+          Native apps for iPhone, macOS, Linux, and Windows that connect straight to your own machines for Claude Code, Codex, and ACP sessions. Nothing installed on remote servers.
         </p>
 
-        <div class="hero-cta">
-          <a class="btn btn-primary" href="#download" data-i18n="cta_download">Download v0.2.0</a>
-          <a class="btn btn-ghost" href="https://github.com/JHdehao/Conch" target="_blank" rel="noopener noreferrer" data-i18n="cta_github">View on GitHub</a>
+        <div class="hero-action">
+          <a class="btn-primary" href="#download" data-i18n="cta_primary">Download Conch v0.2.0</a>
+          <a class="hero-proof-link" href="https://github.com/JHdehao/Conch" target="_blank" rel="noopener noreferrer">
+            <span data-i18n="hero_proof_note">Free and open source · GitHub repository</span>
+            <svg width="14" height="14" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
+              <path d="M221.66,133.66l-72,72a8,8,0,0,1-11.32-11.32L196.69,136H40a8,8,0,0,1,0-16H196.69L138.34,61.66a8,8,0,0,1,11.32-11.32l72,72A8,8,0,0,1,221.66,133.66Z"/>
+            </svg>
+          </a>
         </div>
 
-        <div class="hero-specs">
-          <span>iOS 18+ · macOS 15+</span>
-          <span class="spec-sep">·</span>
-          <span>Linux x86_64 / arm64</span>
-          <span class="spec-sep">·</span>
-          <span>Windows x86_64</span>
-          <span class="spec-sep">·</span>
-          <span data-i18n="spec_zero_electron">Rust + Rune · Zero Electron</span>
-        </div>
-
-        <!-- Flagship Launch Film -->
-        <div id="film" class="film-frame">
-          <div class="film-bar">
-            <span class="film-lights" aria-hidden="true"><i></i><i></i><i></i></span>
-            <span class="film-caption" data-i18n="film_caption">Conch v0.2.0 — Launch Film (1080p60 · 32s)</span>
-            <span class="film-tag">H.264 · 60fps</span>
+        <!-- Flagship launch film frame: outer 24px - padding 8px = inner 16px -->
+        <div id="film" class="film-outer">
+          <div class="film-header">
+            <span class="film-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span class="film-title" data-i18n="film_caption">Conch v0.2.0 launch film · 1080p60 · 32 seconds</span>
+            <span class="film-spec">H.264</span>
           </div>
-          <div class="film-player">
+          <div class="film-inner">
             <video controls playsinline preload="metadata" poster="screenshots/launch-poster.png">
               <source src="media/conch-launch.mp4" type="video/mp4">
               Your browser does not support HTML5 video. <a href="media/conch-launch.mp4">Download MP4</a>.
@@ -105,209 +175,195 @@
       </div>
     </section>
 
-    <!-- Bento Features -->
-    <section class="section">
+    <!-- Problem to solution -->
+    <section class="section reveal">
       <div class="container">
         <div class="section-head">
-          <p class="eyebrow" data-i18n="feat_eyebrow">CORE CAPABILITIES</p>
-          <h2 data-i18n="feat_title">Built for developers who live in SSH.</h2>
+          <p class="eyebrow" data-i18n="cmp_eyebrow">Why Conch exists</p>
+          <h2 class="section-title" data-i18n="cmp_title">Skip the relay layer entirely.</h2>
         </div>
 
-        <div class="bento">
-          <article class="card bento-wide">
-            <div class="card-icon">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <rect x="3" y="11" width="18" height="10" rx="2"/>
-                <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
-              </svg>
-            </div>
-            <h3 data-i18n="b1_title">Plain SSH &amp; Zero Relay</h3>
-            <p data-i18n="b1_desc">Your sessions never touch a third-party broker or vendor cloud. Conch drives local and remote CLIs (claude, codex, ACP/Agy) directly over SSH with optional userspace Tailscale that leaves your system VPN slot free.</p>
-            <div class="card-meta">
-              <code>SSH / Mosh / tmux</code>
-              <code data-i18n="b1_chip">No account required</code>
-            </div>
+        <div class="compare-grid">
+          <article class="compare-card compare-muted">
+            <p class="compare-label" data-i18n="cmp_old_label">The usual remote setup</p>
+            <ul class="compare-list">
+              <li data-i18n="cmp_old_1">Sessions route through vendor relay servers and require subscription logins.</li>
+              <li data-i18n="cmp_old_2">Switching from WiFi to cellular drops half dead SSH channels and loses output.</li>
+              <li data-i18n="cmp_old_3">Tool approvals stay trapped inside a desktop terminal while you are away.</li>
+              <li data-i18n="cmp_old_4">Desktop wrappers ship Electron runtimes consuming hundreds of megabytes of RAM.</li>
+            </ul>
           </article>
 
-          <article class="card">
-            <div class="card-icon accent-green">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M20 6 9 17l-5-5"/>
-              </svg>
-            </div>
-            <h3 data-i18n="b2_title">Cross-Device Approval Sync</h3>
-            <p data-i18n="b2_desc">Approve a tool call or plan on your iPhone Lock Screen or Dynamic Island, and the desktop card clears automatically — and vice versa, over byte-offset FIFO streams.</p>
-            <div class="card-meta">
-              <code>Live Activities</code>
-              <code>Dynamic Island</code>
-            </div>
-          </article>
-
-          <article class="card">
-            <div class="card-icon accent-blue">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <circle cx="12" cy="12" r="3"/>
-                <circle cx="5" cy="6" r="2"/>
-                <circle cx="19" cy="6" r="2"/>
-                <circle cx="5" cy="18" r="2"/>
-                <circle cx="19" cy="18" r="2"/>
-                <path d="M7 7l3 3M17 7l-3 3M7 17l3-3M17 17l-3-3"/>
-              </svg>
-            </div>
-            <h3 data-i18n="b3_title">Commander &amp; Multi-Agent Rooms</h3>
-            <p data-i18n="b3_desc">Dispatch isolated git-worktree workers across hosts, steer @mention discussion rooms, and run 24×7 with conch-rune --headless controllable from iPhone.</p>
-            <div class="card-meta">
-              <code>--headless</code>
-              <code>@mention rooms</code>
-            </div>
-          </article>
-
-          <article class="card bento-wide">
-            <div class="card-icon">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/>
-              </svg>
-            </div>
-            <h3 data-i18n="b4_title">Native GPU UI &amp; Zero Electron</h3>
-            <p data-i18n="b4_desc">Desktop is compiled with Rust + Rune to a crisp native GPU binary for Linux, macOS, and Windows — featuring a zero-hue graphite theme, live typography scaling, Ctrl+K search, and EN/中文 switching. Mobile is pure SwiftUI with SwiftTerm, RFB/VNC, and self-written Mosh.</p>
-            <div class="card-meta">
-              <code>Rust + Rune</code>
-              <code>SwiftUI + Mosh</code>
-              <code>VNC &amp; Tunnels</code>
-            </div>
+          <article class="compare-card compare-active">
+            <p class="compare-label" data-i18n="cmp_new_label">How Conch handles it</p>
+            <ul class="compare-list">
+              <li data-i18n="cmp_new_1">Direct SSH and built in userspace Tailscale drive any CLI, API key, or endpoint.</li>
+              <li data-i18n="cmp_new_2">Custom Mosh, automatic tmux, and byte offset resume recover cleanly after drops.</li>
+              <li data-i18n="cmp_new_3">Approve tools on Lock Screen or Dynamic Island and watch desktop cards clear live.</li>
+              <li data-i18n="cmp_new_4">Pure SwiftUI on Apple and Rust + Rune GPU binaries on desktop with zero Electron.</li>
+            </ul>
           </article>
         </div>
       </div>
     </section>
 
-    <!-- Interactive Showcase -->
-    <section id="showcase" class="section section-alt">
+    <!-- Mandatory Tagline Reveal Section (B11) -->
+    <section id="tagline" class="tagline-section" aria-label="Product statement">
+      <div class="container">
+        <p id="tagline-reveal" class="tagline-text" data-i18n-tagline="tagline_statement">
+          Your code stays on your machines. Your agents answer on your phone. Approve once and every screen clears together.
+        </p>
+      </div>
+    </section>
+
+    <!-- Outcome benefits + Interface showcase -->
+    <section id="interface" class="section reveal">
       <div class="container">
         <div class="section-head">
-          <p class="eyebrow" data-i18n="show_eyebrow">LIVE INTERFACE</p>
-          <h2 data-i18n="show_title">One protocol across desktop and pocket.</h2>
-          <p class="section-sub" data-i18n="show_sub">Captured from the built-in offline demo modes (conch-rune --demo and -ConchDemo YES) with synthetic hosts and zero real credentials.</p>
+          <p class="eyebrow" data-i18n="ben_eyebrow">Capabilities and interface</p>
+          <h2 class="section-title" data-i18n="ben_title">One protocol from desktop to pocket.</h2>
+          <p class="section-sub" data-i18n="ben_sub">Screenshots are captured from the offline demo modes with synthetic hosts and zero real credentials.</p>
         </div>
 
-        <!-- Desktop Tabs -->
-        <div class="showcase-desktop">
-          <div class="tabs" role="tablist" aria-label="Desktop views">
-            <button class="tab-btn active" type="button" role="tab" aria-selected="true" data-tab="hub" data-i18n="tab_hub">Fleet Hub</button>
-            <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="chat" data-i18n="tab_chat">Approval Workspace</button>
-            <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="room" data-i18n="tab_room">Multi-Agent Room</button>
-          </div>
+        <div class="benefits-grid">
+          <article class="benefit-card">
+            <span class="benefit-metric">0</span>
+            <h3 data-i18n="ben_1_title">Remote daemons required</h3>
+            <p data-i18n="ben_1_desc">Connect straight to servers that only have ssh and your coding CLIs on PATH.</p>
+          </article>
 
-          <div class="desktop-stage">
-            <img id="desktop-preview" src="screenshots/desktop-hub.png" alt="Conch Desktop Fleet Hub" loading="lazy">
-          </div>
-          <p id="desktop-caption" class="stage-caption" data-i18n="cap_hub">Unified multi-host inbox tracking active, awaiting-approval, and recent agent runs across Linux, macOS, and edge nodes.</p>
+          <article class="benefit-card">
+            <span class="benefit-metric">7</span>
+            <h3 data-i18n="ben_2_title">Native release targets</h3>
+            <p data-i18n="ben_2_desc">iOS, macOS SwiftUI, macOS arm64 and x86_64 desktop, Linux x86_64 and arm64, and Windows x86_64.</p>
+          </article>
+
+          <article class="benefit-card">
+            <span class="benefit-metric">54</span>
+            <h3 data-i18n="ben_3_title">Passing desktop tests</h3>
+            <p data-i18n="ben_3_desc">Verified Rust + Rune workspace with live font scaling, Ctrl+K search, and instant EN/中文 UI switching.</p>
+          </article>
+
+          <article class="benefit-card">
+            <span class="benefit-metric">24/7</span>
+            <h3 data-i18n="ben_4_title">Headless orchestration</h3>
+            <p data-i18n="ben_4_desc">Run conch-rune as a systemd user service so iPhone can launch worktree tasks and join discussion rooms anytime.</p>
+          </article>
         </div>
 
-        <!-- iPhone 4-screen showcase -->
-        <div class="showcase-mobile">
+        <!-- Desktop Interactive Preview -->
+        <div class="showcase-block">
+          <div class="tab-bar" role="tablist" aria-label="Desktop screens">
+            <button class="tab-btn active" type="button" role="tab" aria-selected="true" data-tab="hub" data-i18n="tab_hub">Fleet hub</button>
+            <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="chat" data-i18n="tab_chat">Approval workspace</button>
+            <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="room" data-i18n="tab_room">Agent room</button>
+          </div>
+
+          <div class="stage-outer">
+            <img id="desktop-preview" class="stage-img" src="screenshots/desktop-hub.png" alt="Conch desktop fleet hub showing active and awaiting approval sessions across four hosts" loading="lazy">
+          </div>
+          <p id="desktop-caption" class="stage-caption" data-i18n="cap_hub">Track active, awaiting approval, and recent sessions across Linux, macOS, and edge nodes in one inbox.</p>
+        </div>
+
+        <!-- iPhone 4 screen showcase -->
+        <div class="mobile-showcase">
           <div class="mobile-head">
-            <h3 data-i18n="mobile_title">Native iOS Client</h3>
-            <p data-i18n="mobile_sub">Review diffs, approve tool calls, confirm plans, and jump between hosts from anywhere.</p>
+            <h3 data-i18n="mob_title">Native iOS client</h3>
+            <p data-i18n="mob_sub">Review diffs, approve tool calls, confirm plans, and jump across hosts with one thumb.</p>
           </div>
+
           <div class="phone-grid">
             <figure class="phone-card">
-              <div class="phone-bezel">
-                <img data-ios="chat" src="screenshots/en-chat.png" alt="Conch iOS Chat" loading="lazy">
+              <div class="phone-outer">
+                <img data-ios="chat" src="screenshots/en-chat.png" alt="Conch iOS chat and inline diff view" loading="lazy">
               </div>
-              <figcaption data-i18n="ios_chat">Chat &amp; Diff</figcaption>
+              <figcaption data-i18n="ios_chat">Chat and diff</figcaption>
             </figure>
+
             <figure class="phone-card">
-              <div class="phone-bezel">
-                <img data-ios="approval" src="screenshots/en-approval.png" alt="Conch iOS Approval" loading="lazy">
+              <div class="phone-outer">
+                <img data-ios="approval" src="screenshots/en-approval.png" alt="Conch iOS inline tool approval card" loading="lazy">
               </div>
-              <figcaption data-i18n="ios_approval">Tool Approval</figcaption>
+              <figcaption data-i18n="ios_approval">Tool approval</figcaption>
             </figure>
+
             <figure class="phone-card">
-              <div class="phone-bezel">
-                <img data-ios="plan" src="screenshots/en-plan.png" alt="Conch iOS Plan Review" loading="lazy">
+              <div class="phone-outer">
+                <img data-ios="plan" src="screenshots/en-plan.png" alt="Conch iOS plan review card" loading="lazy">
               </div>
-              <figcaption data-i18n="ios_plan">Plan Review</figcaption>
+              <figcaption data-i18n="ios_plan">Plan review</figcaption>
             </figure>
+
             <figure class="phone-card">
-              <div class="phone-bezel">
-                <img data-ios="agents" src="screenshots/en-agents.png" alt="Conch iOS Agents" loading="lazy">
+              <div class="phone-outer">
+                <img data-ios="agents" src="screenshots/en-agents.png" alt="Conch iOS multi host agents list" loading="lazy">
               </div>
-              <figcaption data-i18n="ios_agents">Agents &amp; Hosts</figcaption>
+              <figcaption data-i18n="ios_agents">Agents and hosts</figcaption>
             </figure>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- Architecture -->
-    <section id="architecture" class="section">
+    <!-- How it works (3 steps) -->
+    <section id="how" class="section reveal">
       <div class="container">
         <div class="section-head">
-          <p class="eyebrow" data-i18n="arch_eyebrow">ARCHITECTURE</p>
-          <h2 data-i18n="arch_title">Direct end-to-end. Nothing in the middle.</h2>
+          <p class="eyebrow" data-i18n="how_eyebrow">How it works</p>
+          <h2 class="section-title" data-i18n="how_title">Three steps to multi host control.</h2>
         </div>
 
-        <div class="arch-flow" aria-label="Conch direct SSH architecture">
-          <div class="arch-node">
-            <div class="arch-badge" data-i18n="arch_n1_tag">MOBILE</div>
-            <h3 data-i18n="arch_n1_title">iPhone / iPad</h3>
-            <p data-i18n="arch_n1_desc">SwiftUI · Live Activities · Mosh · VNC</p>
-          </div>
+        <div class="steps-grid">
+          <article class="step-card">
+            <span class="step-num">01</span>
+            <h3 data-i18n="step_1_title">Point at your SSH hosts</h3>
+            <p data-i18n="step_1_desc">Desktop reads your existing ~/.ssh/config automatically. On iOS, connect over plain SSH or enable the built in userspace Tailscale node without taking the system VPN slot.</p>
+          </article>
 
-          <div class="arch-link" aria-hidden="true">
-            <span class="arch-line"></span>
-            <span class="arch-label">SSH / Tailscale</span>
-          </div>
+          <article class="step-card">
+            <span class="step-num">02</span>
+            <h3 data-i18n="step_2_title">Drive and approve from any screen</h3>
+            <p data-i18n="step_2_desc">Launch claude, codex, or ACP sessions attached to tmux. Both desktop and iPhone share the remote byte offset FIFO stream so resolving one card clears every connected device.</p>
+          </article>
 
-          <div class="arch-node arch-node-mid">
-            <div class="arch-badge accent" data-i18n="arch_n2_tag">DESKTOP / DAEMON</div>
-            <h3 data-i18n="arch_n2_title">conch-rune</h3>
-            <p data-i18n="arch_n2_desc">GUI or --headless · ~/.ssh/config · Rooms</p>
-          </div>
-
-          <div class="arch-link" aria-hidden="true">
-            <span class="arch-line"></span>
-            <span class="arch-label">SSH · FIFO</span>
-          </div>
-
-          <div class="arch-node">
-            <div class="arch-badge" data-i18n="arch_n3_tag">REMOTE HOSTS</div>
-            <h3 data-i18n="arch_n3_title">Your Servers</h3>
-            <p data-i18n="arch_n3_desc">claude · codex · ACP · tmux (0 extra install)</p>
-          </div>
+          <article class="step-card">
+            <span class="step-num">03</span>
+            <h3 data-i18n="step_3_title">Leave orchestration running headless</h3>
+            <p data-i18n="step_3_desc">Run conch-rune in headless mode with the included systemd user template. Dispatch isolated git worktree tasks and steer @mention agent rooms straight from your phone.</p>
+          </article>
         </div>
       </div>
     </section>
 
-    <!-- Download -->
-    <section id="download" class="section section-alt">
+    <!-- Download & Quickstart -->
+    <section id="download" class="section reveal">
       <div class="container">
         <div class="section-head">
-          <p class="eyebrow" data-i18n="dl_eyebrow">GET CONCH v0.2.0</p>
-          <h2 data-i18n="dl_title">Download or build in minutes.</h2>
+          <p class="eyebrow" data-i18n="dl_eyebrow">Download v0.2.0</p>
+          <h2 class="section-title" data-i18n="dl_title">Install binaries or build from source.</h2>
         </div>
 
         <div class="dl-grid">
-          <article class="card dl-card">
-            <div class="dl-top">
-              <span class="dl-platform">iOS &amp; macOS</span>
-              <span class="dl-badge" data-i18n="dl_apple_badge">Native SwiftUI</span>
+          <article class="dl-card">
+            <div class="dl-head">
+              <h3 data-i18n="dl_apple_title">iOS and macOS</h3>
+              <span class="dl-badge">SwiftUI</span>
             </div>
-            <p data-i18n="dl_apple_desc">Download the unsigned IPA for SideStore / AltStore (free Apple ID supported) or the native macOS arm64 app bundle from GitHub Releases.</p>
-            <ul class="dl-list">
+            <p data-i18n="dl_apple_desc">Sideload the unsigned IPA through SideStore or AltStore with a free Apple ID, or grab the native macOS arm64 bundle.</p>
+            <ul class="dl-files">
               <li><code>Conch-unsigned.ipa</code></li>
               <li><code>Conch-macOS-arm64.zip</code></li>
             </ul>
-            <a class="btn btn-primary btn-block" href="https://github.com/JHdehao/Conch/releases" target="_blank" rel="noopener noreferrer" data-i18n="dl_open_releases">Open GitHub Releases</a>
+            <a class="btn-primary btn-full" href="https://github.com/JHdehao/Conch/releases" target="_blank" rel="noopener noreferrer" data-i18n="dl_btn_releases">Open GitHub Releases</a>
           </article>
 
-          <article class="card dl-card">
-            <div class="dl-top">
-              <span class="dl-platform" data-i18n="dl_desk_title">Desktop (5 Targets)</span>
+          <article class="dl-card">
+            <div class="dl-head">
+              <h3 data-i18n="dl_desk_title">Desktop binaries</h3>
               <span class="dl-badge">Rust + Rune</span>
             </div>
-            <p data-i18n="dl_desk_desc">Single GPU-accelerated native binary with zero Electron overhead. Try the offline demo immediately with no SSH setup.</p>
-            <ul class="dl-list">
+            <p data-i18n="dl_desk_desc">Single GPU native executable for Linux, macOS, and Windows. Launch the offline demo with zero SSH configuration.</p>
+            <ul class="dl-files">
               <li><code>linux-{x86_64,aarch64}.tar.gz</code></li>
               <li><code>macos-{aarch64,x86_64}.tar.gz</code></li>
               <li><code>windows-x86_64.zip</code></li>
@@ -318,12 +374,12 @@
             </div>
           </article>
 
-          <article class="card dl-card">
-            <div class="dl-top">
-              <span class="dl-platform" data-i18n="dl_build_title">Build &amp; Headless</span>
-              <span class="dl-badge">24×7 Daemon</span>
+          <article class="dl-card">
+            <div class="dl-head">
+              <h3 data-i18n="dl_src_title">Source and headless</h3>
+              <span class="dl-badge">Rust 1.85+</span>
             </div>
-            <p data-i18n="dl_build_desc">Compile from source with Rust 1.85+ or run headless as a systemd --user service so iPhone can control orchestrations anytime.</p>
+            <p data-i18n="dl_src_desc">Compile locally or run headless with the systemd user template in desktop/systemd for continuous mobile control.</p>
             <div class="code-box">
               <pre><code>cd desktop &amp;&amp;
 cargo build --release</code></pre>
@@ -335,6 +391,77 @@ cargo build --release</code></pre>
             </div>
           </article>
         </div>
+
+        <p id="copy-status" class="sr-only" aria-live="polite"></p>
+      </div>
+    </section>
+
+    <!-- FAQ (A2 #10 + AEO) -->
+    <section id="faq" class="section reveal">
+      <div class="container faq-container">
+        <div class="section-head">
+          <p class="eyebrow" data-i18n="faq_eyebrow">FAQ</p>
+          <h2 class="section-title" data-i18n="faq_title">Common questions before you install.</h2>
+        </div>
+
+        <div class="faq-list">
+          <details class="faq-item">
+            <summary>
+              <span data-i18n="faq_q1">Do I need to install a daemon or agent on my remote servers?</span>
+              <span class="faq-plus" aria-hidden="true"></span>
+            </summary>
+            <p data-i18n="faq_a1">No. Conch uses standard SSH and expects only your existing CLI tools such as claude, codex, or tmux on PATH. Nothing extra runs on remote hosts.</p>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span data-i18n="faq_q2">Does Conch require a vendor subscription or third party account?</span>
+              <span class="faq-plus" aria-hidden="true"></span>
+            </summary>
+            <p data-i18n="faq_a2">No. Because Conch drives local and remote CLIs directly over your own SSH connection, vendor subscriptions, API keys, and compatible custom endpoints all work identically.</p>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span data-i18n="faq_q3">Why is the iOS app shipped as an unsigned IPA?</span>
+              <span class="faq-plus" aria-hidden="true"></span>
+            </summary>
+            <p data-i18n="faq_a3">Conch is not on the App Store yet. Download Conch-unsigned.ipa from GitHub Releases and sign it locally with SideStore or AltStore using a free Apple ID.</p>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span data-i18n="faq_q4">What happens when my phone switches networks or loses signal?</span>
+              <span class="faq-plus" aria-hidden="true"></span>
+            </summary>
+            <p data-i18n="faq_a4">Conch ships a custom Mosh implementation, automatic tmux attachment, half dead SSH channel watchdogs, and byte offset resume so active sessions recover cleanly.</p>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span data-i18n="faq_q5">How do approvals stay in sync between iPhone and desktop?</span>
+              <span class="faq-plus" aria-hidden="true"></span>
+            </summary>
+            <p data-i18n="faq_a5">Both clients read and write the same remote session stream and byte offset FIFO envelope. Resolving a prompt on one device clears the matching card on the other automatically.</p>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span data-i18n="faq_q6">What license does Conch use and does it collect telemetry?</span>
+              <span class="faq-plus" aria-hidden="true"></span>
+            </summary>
+            <p data-i18n="faq_a6">Conch is open source under GPL 3.0. There is no telemetry, no relay server, and no external account. All screenshots come from local offline demo modes.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+
+    <!-- Final CTA -->
+    <section class="section final-cta reveal">
+      <div class="container final-cta-inner">
+        <h2 class="final-title" data-i18n-html="final_title">Free, open source,<br>and yours to inspect.</h2>
+        <p class="final-sub" data-i18n="final_sub">No account, no telemetry, no relay server. Download the latest release or compile desktop in one command.</p>
+        <a class="btn-primary" href="#download" data-i18n="cta_primary">Download Conch v0.2.0</a>
       </div>
     </section>
   </main>
@@ -342,15 +469,18 @@ cargo build --release</code></pre>
   <footer class="footer">
     <div class="container footer-inner">
       <div class="footer-brand">
-        <img src="assets/icon.png" alt="Conch" width="22" height="22">
+        <img src="assets/icon.png" alt="Conch logo" width="20" height="20">
         <span>Conch</span>
-        <span class="footer-license">GPL-3.0</span>
+        <span class="footer-license">GPL 3.0</span>
       </div>
+
       <div class="footer-links">
         <a href="https://github.com/JHdehao/Conch" target="_blank" rel="noopener noreferrer">GitHub</a>
         <a href="https://github.com/JHdehao/Conch/releases" target="_blank" rel="noopener noreferrer" data-i18n="ft_releases">Releases</a>
-        <a href="https://github.com/JHdehao/Conch/issues" target="_blank" rel="noopener noreferrer" data-i18n="ft_issues">Issues</a>
-        <a href="https://github.com/JHdehao/Conch/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">CHANGELOG</a>
+        <a href="https://github.com/JHdehao/Conch/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer">Changelog</a>
+        <a href="https://github.com/JHdehao/Conch/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener noreferrer" data-i18n="ft_contrib">Contributing</a>
+        <a href="https://github.com/JHdehao/Conch/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer" data-i18n="ft_security">Security</a>
+        <a href="https://github.com/JHdehao/Conch/blob/main/CODE_OF_CONDUCT.md" target="_blank" rel="noopener noreferrer" data-i18n="ft_conduct">Code of Conduct</a>
       </div>
     </div>
   </footer>
