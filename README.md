@@ -12,6 +12,14 @@ Conch is a cross-device coding-agent workspace and SSH/Mosh client:
 > Status: active beta. Built and used daily; expect rough edges.
 
 <p align="center">
+  <a href="docs/media/conch-launch.mp4">
+    <img src="docs/screenshots/launch-poster.png" width="88%" alt="Watch Conch Launch Film (1080p60)">
+  </a>
+  <br>
+  <a href="docs/media/conch-launch.mp4"><strong>▶ Watch Launch Film (1080p60 · 32s)</strong></a>
+</p>
+
+<p align="center">
   <img src="docs/screenshots/desktop-hub.png" width="48%" alt="desktop fleet hub">
   <img src="docs/screenshots/desktop-chat.png" width="48%" alt="desktop approval workspace">
 </p>
@@ -123,6 +131,10 @@ Conch 是一个面向 AI 编程时代的跨端工作台与原生 SSH/Mosh 客户
 
 - **iOS & macOS 原生客户端（`Conch/`）**：原生 SwiftUI 编写，支持 SSH / Mosh / VNC / 端口转发，把远端 `claude` / `codex` / ACP 代理变成顺手的移动端/桌面端对话界面——审批卡片、计划确认、Diff 审阅、Worktree 管理、锁屏灵动岛实时进度、桌面小组件、运行中随时插话，以及直接发起/参与电脑端的多机编排与多 Agent 讨论室。
 - **全平台原生 GPU 桌面端 & 无头守护进程（`desktop/`）**：Rust + [Rune](https://github.com/anomalyco/rune) 编写，支持 **Linux (`x86_64`/`arm64`)、macOS (`arm64`/`x86_64`)、Windows (`x86_64`)**，零 Electron、零云端中继，直读 `~/.ssh/config` 统一纳管本机与多台远端机器上的 Agent；支持 Commander 跨机 Git Worktree 编排、多 Agent `@mention` 讨论室、与手机端协议级对齐的实时审批同步、实时全局字号与字体风格切换，以及 24×7 后台 `--headless` 模式。
+
+<p align="center">
+  <a href="docs/media/conch-launch.mp4"><strong>▶ 观看发布宣传片（1080p60 · 32s）</strong></a>
+</p>
 
 <p align="center">
   <img src="docs/screenshots/desktop-zh-hub.png" width="48%" alt="desktop fleet hub">
