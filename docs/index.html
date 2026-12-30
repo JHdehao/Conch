@@ -95,6 +95,7 @@
       <div class="nav-links">
         <a href="#mobile-ui" data-nav="mobile-ui" data-i18n="nav_iphone">iPhone</a>
         <a href="#capabilities" data-nav="capabilities" data-i18n="nav_capabilities">Capabilities</a>
+        <a href="#assistant" data-nav="assistant" data-i18n="nav_assistant">Assistant</a>
         <a href="#companion" data-nav="companion" data-i18n="nav_companion">Companion</a>
         <a href="#faq" data-nav="faq" data-i18n="nav_faq">FAQ</a>
       </div>
@@ -121,6 +122,7 @@
     <div class="mobile-drawer-inner">
       <a class="mobile-link" href="#mobile-ui" data-i18n="nav_iphone">iPhone</a>
       <a class="mobile-link" href="#capabilities" data-i18n="nav_capabilities">Capabilities</a>
+      <a class="mobile-link" href="#assistant" data-i18n="nav_assistant">Assistant</a>
       <a class="mobile-link" href="#companion" data-i18n="nav_companion">Companion</a>
       <a class="mobile-link" href="#faq" data-i18n="nav_faq">FAQ</a>
       <a class="mobile-link" href="#download" data-i18n="nav_download">Download</a>
@@ -145,7 +147,7 @@
         </h1>
 
         <p class="hero-sub" data-i18n="hero_sub">
-          Drive Claude Code, Codex, and ACP directly from iPhone with Lock Screen Live Activities, built in userspace Tailscale, native terminal, VNC viewer, Linux monitor, inline PDF and 3D previews, and a BYOK MCP assistant. Pair the lightweight desktop companion only when you want a bigger screen.
+          Drive Claude Code, Codex, and ACP from iPhone with a built in AI operator that auto configures hosts, runs local Linux and phone controls, orchestrates every agent, and diagnoses phone or server faults. Pair the lightweight desktop companion only when you want a bigger screen.
         </p>
 
         <div class="hero-action">
@@ -288,6 +290,43 @@
               <h3 data-i18n="cap_6_title">Encrypted sharing and three languages</h3>
               <p data-i18n="cap_6_desc">End to end encrypted device to device sharing of server profiles and settings. Localized in Simplified Chinese, English, and Traditional Chinese, with an offline demo mode built in.</p>
             </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 3.5: Built-in AI Operator -->
+    <section id="assistant" class="section reveal">
+      <div class="container">
+        <div class="section-head">
+          <p class="eyebrow" data-i18n="op_eyebrow">Built in operator</p>
+          <h2 class="section-title" data-i18n="op_title">Say the parameters. Let it configure, orchestrate, and fix.</h2>
+          <p class="section-sub" data-i18n="op_sub">More than a chat tab: Conch ships an on device AI operator with automatic host setup, built in Linux and phone controls, cross host agent orchestration, and fault diagnostics guarded by command risk checks.</p>
+        </div>
+
+        <div class="assistant-stage">
+          <img src="assets/assistant-showcase.png" alt="Conch built in AI operator configuring a host, diagnosing SSH timeout, running local Linux and phone controls, and orchestrating coding agents" width="1920" height="800" loading="lazy">
+        </div>
+
+        <div class="assistant-grid">
+          <article class="assistant-card">
+            <h3 data-i18n="op_1_title">Automatic host setup</h3>
+            <p data-i18n="op_1_desc">Tell the assistant your host address, port, user, key, or Tailscale node. It creates the profile and verifies connectivity so you skip repetitive forms.</p>
+          </article>
+
+          <article class="assistant-card">
+            <h3 data-i18n="op_2_title">Built in Linux and phone control</h3>
+            <p data-i18n="op_2_desc">Includes a local Linux runtime and on device phone control tools. The assistant executes scripts locally, inspects the screen, and drives actions directly.</p>
+          </article>
+
+          <article class="assistant-card">
+            <h3 data-i18n="op_3_title">Orchestrate every coding agent</h3>
+            <p data-i18n="op_3_desc">Coordinate claude, codex, and ACP agents across all your machines from one prompt, protected by command risk guards and explicit approval prompts.</p>
+          </article>
+
+          <article class="assistant-card">
+            <h3 data-i18n="op_4_title">Diagnose phone and server faults</h3>
+            <p data-i18n="op_4_desc">Built in connection and system doctors isolate phone network issues, Tailscale routes, SSH handshakes, disk pressure, or stuck processes and propose fixes.</p>
           </article>
         </div>
       </div>

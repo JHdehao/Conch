@@ -5,6 +5,7 @@
       skip_link: "Skip to main content",
       nav_iphone: "iPhone",
       nav_capabilities: "Capabilities",
+      nav_assistant: "Assistant",
       nav_companion: "Companion",
       nav_faq: "FAQ",
       nav_download: "Download",
@@ -13,7 +14,7 @@
       hero_pill: "iOS · SSH/Mosh · Tailscale · GPL 3.0",
       hero_title: "Your pocket command center<br>for every coding agent.",
       hero_sub:
-        "Drive Claude Code, Codex, and ACP directly from iPhone with Lock Screen Live Activities, built in userspace Tailscale, native terminal, VNC viewer, Linux monitor, inline PDF and 3D previews, and a BYOK MCP assistant. Pair the lightweight desktop companion only when you want a bigger screen.",
+        "Drive Claude Code, Codex, and ACP from iPhone with a built in AI operator that auto configures hosts, runs local Linux and phone controls, orchestrates every agent, and diagnoses phone or server faults. Pair the lightweight desktop companion only when you want a bigger screen.",
       cta_primary: "Download Conch for iOS",
       hero_proof_note: "Free and open source · GitHub repository",
       film_caption: "Conch v0.2.0 launch film · 1080p60 · 32 seconds",
@@ -49,6 +50,22 @@
       cap_6_title: "Encrypted sharing and three languages",
       cap_6_desc:
         "End to end encrypted device to device sharing of server profiles and settings. Localized in Simplified Chinese, English, and Traditional Chinese, with an offline demo mode built in.",
+      op_eyebrow: "Built in operator",
+      op_title: "Say the parameters. Let it configure, orchestrate, and fix.",
+      op_sub:
+        "More than a chat tab: Conch ships an on device AI operator with automatic host setup, built in Linux and phone controls, cross host agent orchestration, and fault diagnostics guarded by command risk checks.",
+      op_1_title: "Automatic host setup",
+      op_1_desc:
+        "Tell the assistant your host address, port, user, key, or Tailscale node. It creates the profile and verifies connectivity so you skip repetitive forms.",
+      op_2_title: "Built in Linux and phone control",
+      op_2_desc:
+        "Includes a local Linux runtime and on device phone control tools. The assistant executes scripts locally, inspects the screen, and drives actions directly.",
+      op_3_title: "Orchestrate every coding agent",
+      op_3_desc:
+        "Coordinate claude, codex, and ACP agents across all your machines from one prompt, protected by command risk guards and explicit approval prompts.",
+      op_4_title: "Diagnose phone and server faults",
+      op_4_desc:
+        "Built in connection and system doctors isolate phone network issues, Tailscale routes, SSH handshakes, disk pressure, or stuck processes and propose fixes.",
       tagline_statement:
         "Leave your laptop in the bag. Approve tools on Lock Screen, inspect diffs in transit, and keep every server one tap away.",
       comp_eyebrow: "Optional desktop companion",
@@ -122,6 +139,7 @@
       skip_link: "跳至主要内容",
       nav_iphone: "手机端",
       nav_capabilities: "核心功能",
+      nav_assistant: "内置助手",
       nav_companion: "桌面伴侣",
       nav_faq: "常见问题",
       nav_download: "下载",
@@ -130,7 +148,7 @@
       hero_pill: "iOS · SSH/Mosh · Tailscale · GPL 3.0",
       hero_title: "装进口袋的<br>AI 编程与运维全能台。",
       hero_sub:
-        "用 iPhone 直连驾驶 Claude Code、Codex 与 ACP，自带锁屏灵动岛实时进度、内置用户态 Tailscale、原生终端、VNC 远程桌面、Linux 实时监控、内联文档与 3D 预览，以及自带密钥的 MCP 助手。回到工位时，按需搭配轻量桌面伴侣即可。",
+        "用 iPhone 直连驾驶 Claude Code、Codex 与 ACP。内置助手只需说出参数就能自动配置主机，自带本地 Linux 与手机控制，统一编排所有编程代理并排查手机与服务器故障；回到工位按需搭配轻量桌面伴侣即可。",
       cta_primary: "下载 iOS 版 Conch",
       hero_proof_note: "免费开源 · 查看 GitHub 仓库",
       film_caption: "Conch v0.2.0 发布宣传片 · 1080p60 · 32 秒",
@@ -166,6 +184,22 @@
       cap_6_title: "端到端加密分享与三语本地化",
       cap_6_desc:
         "设备间端到端加密同步服务器与配置；原生支持简体中文、英文与繁体中文，并内置离线演示模式随时体验。",
+      op_eyebrow: "内置超级助手",
+      op_title: "说出参数就行。配置、编排与排障，交给内置助手。",
+      op_sub:
+        "不只是聊天窗口：Conch 内置随身运维总控，支持对话自动配置主机、本地 Linux 与手机控制、跨机代理统一编排，以及带命令风控守护的故障排查。",
+      op_1_title: "一句话自动配置主机",
+      op_1_desc:
+        "告诉助手主机地址、端口、用户、密钥或 Tailscale 节点，自动创建连接配置并完成连通测试，告别繁琐表单填写。",
+      op_2_title: "自带本地 Linux 与手机控制",
+      op_2_desc:
+        "内置轻量 Linux 运行环境与手机控制工具，助手可在手机本地直接执行脚本、查看屏幕并联动完成操作。",
+      op_3_title: "统一编排所有编程代理",
+      op_3_desc:
+        "由内置助手统筹调度多台机器上的 claude、codex 与 ACP 代理，自带危险命令风控与授权确认，安全可控。",
+      op_4_title: "排查手机与服务器故障",
+      op_4_desc:
+        "内置连接与系统诊断工具，自动定位手机网络、Tailscale 路由、SSH 握手、磁盘占用与异常进程，并给出修复动作。",
       tagline_statement:
         "把电脑留在包里。锁屏直接放行工具调用，通勤路上审阅代码变更，让每台服务器触手可及。",
       comp_eyebrow: "可选桌面伴侣",

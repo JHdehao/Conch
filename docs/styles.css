@@ -354,6 +354,7 @@ em, i {
 .mobile-drawer.open .mobile-link:nth-child(3) { transition-delay: 120ms; }
 .mobile-drawer.open .mobile-link:nth-child(4) { transition-delay: 180ms; }
 .mobile-drawer.open .mobile-link:nth-child(5) { transition-delay: 240ms; }
+.mobile-drawer.open .mobile-link:nth-child(6) { transition-delay: 300ms; }
 
 .mobile-link:hover {
   color: var(--text-secondary);
@@ -675,6 +676,56 @@ em, i {
 }
 
 .cap-card p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--text-secondary);
+  text-wrap: pretty;
+}
+
+/* Built-in AI Operator section */
+.assistant-stage {
+  padding: var(--s-75);
+  border-radius: 24px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  margin-bottom: var(--s-300);
+}
+
+.assistant-stage img {
+  width: 100%;
+  height: auto;
+  border-radius: 16px;
+}
+
+.assistant-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--s-300);
+}
+
+.assistant-card {
+  padding: var(--s-300);
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  transition: border-color 300ms var(--ease-out), background-color 300ms var(--ease-out);
+}
+
+.assistant-card:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-raised);
+}
+
+.assistant-card h3 {
+  margin: 0 0 var(--s-75);
+  font-size: 18px;
+  line-height: 24px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.assistant-card p {
   margin: 0;
   font-size: 14px;
   line-height: 20px;
@@ -1298,7 +1349,8 @@ em, i {
     line-height: 36px;
   }
 
-  .cap-grid {
+  .cap-grid,
+  .assistant-grid {
     grid-template-columns: 1fr;
   }
 
