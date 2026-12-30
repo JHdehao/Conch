@@ -150,7 +150,7 @@ pub(super) fn build_history_arrows(state: &State, prefix: &str, c: &Palette) -> 
                 &format!("{prefix}-nav-back"),
                 "‹",
                 can_back,
-                if can_back { "返回上一界面 (Alt+←)" } else { "暂无上一界面" },
+                if can_back { crate::i18n::tr("返回上一界面 (Alt+←)", "Back (Alt+←)") } else { crate::i18n::tr("暂无上一界面", "No previous view") },
                 c,
             )
             .on_press(|st: &mut State| {
@@ -162,7 +162,7 @@ pub(super) fn build_history_arrows(state: &State, prefix: &str, c: &Palette) -> 
                 &format!("{prefix}-nav-forward"),
                 "›",
                 can_forward,
-                if can_forward { "前进到下一界面 (Alt+→)" } else { "暂无下一界面" },
+                if can_forward { crate::i18n::tr("前进到下一界面 (Alt+→)", "Forward (Alt+→)") } else { crate::i18n::tr("暂无下一界面", "No next view") },
                 c,
             )
             .on_press(|st: &mut State| {
@@ -230,7 +230,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         .gap(4.0)
         .center_y()
         .child(
-            tab_chip("mode-fleet", "舰队总览", state.layout == WorkspaceLayout::Fleet, &c).on_press(|st: &mut State| {
+            tab_chip("mode-fleet", crate::i18n::tr("舰队总览", "Fleet"), state.layout == WorkspaceLayout::Fleet, &c).on_press(|st: &mut State| {
                 st.set_layout(WorkspaceLayout::Fleet);
             }),
         )
@@ -238,9 +238,9 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
             tab_chip(
                 "mode-workspace",
                 if pane_count > 1 {
-                    format!("工作区 ({pane_count})")
+                    format!("{} ({pane_count})", crate::i18n::tr("工作区", "Workspace"))
                 } else {
-                    "工作区".into()
+                    crate::i18n::tr("工作区", "Workspace").into()
                 }
                 .as_str(),
                 state.layout == WorkspaceLayout::Workspace,
@@ -254,9 +254,9 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
             tab_chip(
                 "mode-room",
                 if !state.rooms.is_empty() {
-                    format!("讨论室 ({})", state.rooms.len())
+                    format!("{} ({})", crate::i18n::tr("讨论室", "Rooms"), state.rooms.len())
                 } else {
-                    "讨论室".into()
+                    crate::i18n::tr("讨论室", "Rooms").into()
                 }
                 .as_str(),
                 state.layout == WorkspaceLayout::Room,
@@ -278,11 +278,11 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
             .child(
                 tab_chip(
                     "toggle-arrange-mode",
-                    if is_free { "◰ 自由画布" } else { "⊞ 平铺分屏" },
+                    if is_free { crate::i18n::tr("◰ 自由画布", "◰ Canvas") } else { crate::i18n::tr("⊞ 平铺分屏", "⊞ Tiled") },
                     is_free,
                     &c,
                 )
-                .help("在「平铺拖拽调比例分屏」与「自由浮动窗口画布」间一键切换")
+                .help(crate::i18n::tr("在「平铺拖拽调比例分屏」与「自由浮动窗口画布」间一键切换", "Switch between tiled splits and free-floating canvas"))
                 .on_press(move |st: &mut State| {
                     st.arrange_mode = match st.arrange_mode {
                         WorkspaceArrangeMode::Tiled => {
@@ -296,8 +296,8 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
 
         if is_free {
             layout_switcher = layout_switcher.child(
-                ghost_btn("canvas-tidy", "⊞ 整理排布", &c)
-                    .help("自动将全部悬浮窗口整理为指挥台/整齐网格排布")
+                ghost_btn("canvas-tidy", crate::i18n::tr("⊞ 整理排布", "⊞ Arrange"), &c)
+                    .help(crate::i18n::tr("自动将全部悬浮窗口整理为指挥台/整齐网格排布", "Auto-arrange all floating panes"))
                     .on_press(move |st: &mut State| {
                         st.arrange_floating_grid(cw_cap, ch_cap);
                     }),
@@ -305,22 +305,22 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         } else {
             layout_switcher = layout_switcher
                 .child(
-                    ghost_btn("top-split-right", "◫ 向右", &c)
-                        .help("将当前焦点窗格向右拆分")
+                    ghost_btn("top-split-right", crate::i18n::tr("◫ 向右", "◫ Right"), &c)
+                        .help(crate::i18n::tr("将当前焦点窗格向右拆分", "Split focused pane right"))
                         .on_press(move |st: &mut State| {
                             st.split_pane(fp, SplitAxis::Horizontal);
                         }),
                 )
                 .child(
-                    ghost_btn("top-split-down", "⬓ 向下", &c)
-                        .help("将当前焦点窗格向下拆分")
+                    ghost_btn("top-split-down", crate::i18n::tr("⬓ 向下", "⬓ Down"), &c)
+                        .help(crate::i18n::tr("将当前焦点窗格向下拆分", "Split focused pane down"))
                         .on_press(move |st: &mut State| {
                             st.split_pane(fp, SplitAxis::Vertical);
                         }),
                 );
             if state.maximized_pane_id.is_some() {
                 layout_switcher = layout_switcher.child(
-                    tab_chip("top-restore-max", "⤡ 还原分屏", true, &c).on_press(|st: &mut State| {
+                    tab_chip("top-restore-max", crate::i18n::tr("⤡ 还原分屏", "⤡ Restore"), true, &c).on_press(|st: &mut State| {
                         st.maximized_pane_id = None;
                     }),
                 );
@@ -366,7 +366,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
                             .hover(c.hover)
                             .press(c.selected_wash)
                             .cursor(Cursor::Pointer)
-                            .help("展开侧边栏 (Ctrl+B)")
+                            .help(crate::i18n::tr("展开侧边栏 (Ctrl+B)", "Show sidebar (Ctrl+B)"))
                             .on_press(|st: &mut State| {
                                 st.sidebar_open = !st.sidebar_open;
                                 st.save_ui_prefs();
@@ -383,9 +383,9 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         WorkspaceLayout::Fleet => {
             top_bar = top_bar.child(
                 text(if let Some(sh) = &state.selected_host {
-                    format!("主机 / {sh}")
+                    format!("{} / {sh}", crate::i18n::tr("主机", "Host"))
                 } else {
-                    "多机并行编排工作台".into()
+                    crate::i18n::tr("多机并行编排工作台", "Multi-Host Fleet Console").into()
                 })
                 .font(ty::label_medium())
                 .color(c.ink_muted)
@@ -399,8 +399,8 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
                 .active_room_id
                 .as_deref()
                 .and_then(|rid| state.rooms.iter().find(|r| r.id == rid))
-                .map(|r| format!("讨论室 / {}", r.topic))
-                .unwrap_or_else(|| "多代理同框自由讨论室".into());
+                .map(|r| format!("{} / {}", crate::i18n::tr("讨论室", "Room"), r.topic))
+                .unwrap_or_else(|| crate::i18n::tr("多代理同框自由讨论室", "Multi-Agent Discussion Room").into());
             top_bar = top_bar.child(
                 text(r_title)
                     .font(ty::label_medium())
@@ -412,7 +412,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         }
         WorkspaceLayout::Workspace if state.arrange_mode == WorkspaceArrangeMode::FreeCanvas => {
             top_bar = top_bar.child(
-                text(format!("自由画布 · {pane_count} 窗口"))
+                text(format!("{} · {pane_count}", crate::i18n::tr("自由画布", "Canvas")))
                     .font(ty::label_medium())
                     .color(c.ink_muted),
             );
@@ -443,7 +443,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
                             .min_w(0.0),
                     );
                 if conv.is_commander() {
-                    top_bar = top_bar.child(badge("总控", c.needs_you, c.needs_you_wash));
+                    top_bar = top_bar.child(badge(crate::i18n::tr("总控", "CMD"), c.needs_you, c.needs_you_wash));
                 } else if let Some(role) = conv.worker_role_label() {
                     top_bar = top_bar.child(badge(&format!("↳ {role}"), c.ink_muted, c.well));
                 }
@@ -451,12 +451,12 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
                 top_bar = top_bar
                     .child(text(state.launch_host.as_str()).font(ty::label()).color(c.ink_faint))
                     .child(text("/").font(ty::label()).color(c.ink_faint.alpha(0.6)))
-                    .child(text("新会话").font(ty::body_medium()).color(c.ink));
+                    .child(text(crate::i18n::tr("新会话", "New Session")).font(ty::body_medium()).color(c.ink));
             }
         }
         WorkspaceLayout::Workspace => {
             top_bar = top_bar.child(
-                text(format!("分屏工作区 · {pane_count} 窗格"))
+                text(format!("{} · {pane_count}", crate::i18n::tr("分屏工作区", "Workspace")))
                     .font(ty::label_medium())
                     .color(c.ink_muted),
             );
@@ -486,7 +486,7 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
         .child(el().w(1.0).h(14.0).mx(2.0).fill(c.hairline))
         .child(
             ghost_btn("sb-refresh", "↻", &c)
-                .help("刷新主机与历史会话")
+                .help(crate::i18n::tr("刷新主机与历史会话", "Refresh hosts and history"))
                 .on_press(|st: &mut State| {
                     st.probe_all_hosts();
                 }),
@@ -532,8 +532,16 @@ pub fn view(state: &State, cx: &mut Cx<State>) -> El {
                 }),
         )
         .child(
+            ghost_btn("lang-toggle", crate::i18n::lang().toggle_label(), &c)
+                .help(crate::i18n::tr("Switch UI language to English", "切换界面为简体中文"))
+                .on_press(|st: &mut State| {
+                    crate::i18n::toggle_lang();
+                    st.save_ui_prefs();
+                }),
+        )
+        .child(
             ghost_btn("theme-toggle", kind.icon(), &c)
-                .help("切换主题：◐ 柔暗石墨 → ☾ 深暗石墨 → ☀ 白瓷浅色")
+                .help(crate::i18n::tr("切换主题：◐ 柔暗石墨 → ☾ 深暗石墨 → ☀ 白瓷浅色", "Cycle theme: Frosted → Dark Graphite → Light"))
                 .on_press(|st: &mut State| {
                     st.theme_mode = st.theme_mode.next();
                     st.save_ui_prefs();

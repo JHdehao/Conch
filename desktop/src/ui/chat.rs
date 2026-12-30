@@ -389,12 +389,12 @@ pub fn chat_pane(
                     if preview.is_empty() {
                         format!("思考中… ({char_cnt} 字)")
                     } else {
-                        format!("思考中 · {preview}")
+                        format!("{} · {preview}", crate::i18n::tr("思考中", "Thinking"))
                     }
                 } else if !expanded && !preview.is_empty() {
-                    format!("思考过程 · {preview} ({char_cnt} 字)")
+                    format!("{} · {preview} ({char_cnt})", crate::i18n::tr("思考过程", "Thought"))
                 } else {
-                    format!("思考过程 · {char_cnt} 字")
+                    format!("{} · {char_cnt}", crate::i18n::tr("思考过程", "Thought"))
                 };
                 let cid_toggle = conv.id.clone();
 
@@ -450,9 +450,9 @@ pub fn chat_pane(
                 let running = result.is_none();
                 let mut brief = humanize_tool_step(name, input);
                 if *is_error {
-                    brief.push_str(" · 失败");
+                    brief.push_str(crate::i18n::tr(" · 失败", " · failed"));
                 } else if running {
-                    brief.push_str(" · 运行中…");
+                    brief.push_str(crate::i18n::tr(" · 运行中…", " · running…"));
                 }
                 let cid_toggle = conv.id.clone();
 
@@ -524,7 +524,7 @@ pub fn chat_pane(
                     }
 
                     if let Some(res) = result {
-                        let out_text = if res.trim().is_empty() { "(无输出)" } else { res.trim() };
+                        let out_text = if res.trim().is_empty() { crate::i18n::tr("(无输出)", "(no output)") } else { res.trim() };
                         detail = detail.child(
                             col()
                                 .w_full()
@@ -554,7 +554,7 @@ pub fn chat_pane(
                                 ),
                         );
                     } else {
-                        detail = detail.child(text("工具执行中，等待返回结果…").font(ty::mono_small()).color(c.ink_faint));
+                        detail = detail.child(text(crate::i18n::tr("工具执行中，等待返回结果…", "Running tool…")).font(ty::mono_small()).color(c.ink_faint));
                     }
 
                     tc = tc.child(detail);
@@ -947,7 +947,7 @@ pub fn chat_pane(
                             .child(if *resolved {
                                 let done_lbl = match chosen_label {
                                     Some(lbl) if !lbl.is_empty() => format!("✓ {lbl}"),
-                                    _ => "已处理".to_string(),
+                                    _ => crate::i18n::tr("已处理", "Resolved").to_string(),
                                 };
                                 badge(&done_lbl, c.ink_faint, c.well)
                             } else {
@@ -959,7 +959,7 @@ pub fn chat_pane(
                                     .radius(radius::PILL)
                                     .fill(c.needs_you_wash)
                                     .child(glow_dot(5.0, c.needs_you, true, c))
-                                    .child(text("等你回答").font(ty::micro()).color(c.needs_you))
+                                    .child(text(crate::i18n::tr("等你回答", "Needs input")).font(ty::micro()).color(c.needs_you))
                             }),
                     );
 
@@ -1056,11 +1056,11 @@ pub fn chat_pane(
         .child(stream);
 
     let placeholder = if can_mid_turn {
-        "运行中可直接插话…"
+        crate::i18n::tr("运行中可直接插话…", "Type to steer mid-turn…")
     } else if active {
-        "运行中…"
+        crate::i18n::tr("运行中…", "Running…")
     } else {
-        "输入指令…"
+        crate::i18n::tr("输入指令…", "Send a message…")
     };
 
     let input_key = format!("chat-input-{pane_id}");
@@ -1273,7 +1273,7 @@ pub fn chat_pane(
                         let rdir = conv.run_dir.clone();
                         danger_btn(
                             format!("chat-stop-bar-{pane_tag}-{}", conv.id),
-                            "■ 停止",
+                            crate::i18n::tr("■ 停止", "■ Stop"),
                             c,
                         )
                         .radius(radius::PILL)
@@ -1288,7 +1288,7 @@ pub fn chat_pane(
                     .child(
                         send_pill_btn(
                             format!("chat-send-{pane_tag}"),
-                            if can_mid_turn { "插话 ↑" } else { "↑" },
+                            if can_mid_turn { crate::i18n::tr("插话 ↑", "Steer ↑") } else { "↑" },
                             can_send,
                             c,
                         )
@@ -1436,7 +1436,7 @@ pub fn new_session_pane(
                 st.focused_pane_id = pane_id;
             })
             .child(glow_dot(6.0, c.accent, false, c))
-            .child(text("新会话").font(ty::label_medium()).color(c.ink).grow(1.0))
+            .child(text(crate::i18n::tr("新会话", "New Session")).font(ty::label_medium()).color(c.ink).grow(1.0))
             .child(badge(&state.launch_host, c.ink_muted, c.well))
             .child(new_pane_menu_btn(pane_id, false, c))
     };
@@ -1480,7 +1480,7 @@ pub fn new_session_pane(
                     .border_sides([0.0, 0.0, 1.0, 0.0], c.hairline)
                     .child(badge(&state.launch_host, c.accent, c.accent_wash))
                     .child(
-                        line_input(format!("np-cwd-{pane_id}"), &state.launch_cwd, "工作目录", true, c, |s| &mut s.launch_cwd)
+                        line_input(format!("np-cwd-{pane_id}"), &state.launch_cwd, crate::i18n::tr("工作目录", "Working dir"), true, c, |s| &mut s.launch_cwd)
                             .grow(1.0)
                             .shrink()
                             .min_w(0.0),
@@ -1495,7 +1495,7 @@ pub fn new_session_pane(
             .child(el().w_full().px(14.0).pt(11.0).pb(6.0).child(composer_input(
                 input_key,
                 input,
-                "在此窗格开始新对话…",
+                crate::i18n::tr("在此窗格开始新对话…", "Start a conversation in this pane…"),
                 2,
                 5,
                 c,
@@ -1520,7 +1520,7 @@ pub fn new_session_pane(
                     .child(agent_chips)
                     .child(el().grow(1.0).min_w(0.0))
                     .child(
-                        send_pill_btn(format!("np-go-{pane_id}"), "↑ 启动", can_send, c).on_press(move |st: &mut State| {
+                        send_pill_btn(format!("np-go-{pane_id}"), crate::i18n::tr("↑ 启动", "↑ Launch"), can_send, c).on_press(move |st: &mut State| {
                             st.launch_in_pane(pane_id);
                         }),
                     ),
@@ -1541,7 +1541,7 @@ pub fn new_session_pane(
         hist_col = hist_col.child(
             el().pt(8.0)
                 .pb(4.0)
-                .child(text("或在此窗格打开最近历史会话").font(ty::micro()).color(c.ink_faint)),
+                .child(text(crate::i18n::tr("或在此窗格打开最近历史会话", "Or open a recent session here")).font(ty::micro()).color(c.ink_faint)),
         );
         for (hname, sess) in recent_hist.into_iter().take(6) {
             let h_c = hname.clone();
@@ -1703,7 +1703,7 @@ pub fn git_drawer(conv: &Conversation, c: &Palette) -> El {
         })
         .child(text("GIT DIFF").font(ty::micro()).color(c.ink_faint));
     let raw = if conv.diff_text.is_empty() {
-        "正在拉取 git diff…"
+        crate::i18n::tr("正在拉取 git diff…", "Loading git diff…")
     } else {
         conv.diff_text.as_str()
     };

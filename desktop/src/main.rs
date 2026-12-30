@@ -3,6 +3,7 @@
 mod ctl;
 mod demo;
 mod desktop;
+mod i18n;
 mod memory;
 mod model;
 mod pane;
@@ -1122,6 +1123,13 @@ fn main() {
     }
 
     let demo_screen = demo::parse_demo_args(&args);
+    let cli_lang = i18n::parse_lang_arg(&args);
+    if let Some(l) = cli_lang {
+        i18n::set_lang(l);
+    } else if !cfg!(test) {
+        let prefs = state_nav::load_ui_prefs();
+        i18n::set_lang(prefs.lang.unwrap_or_else(i18n::detect_system_lang));
+    }
 
     let mut spec = AppSpec::new(
         "Conch · Native",

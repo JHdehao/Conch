@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use rune::{TextEdit, Tx};
 
+use crate::i18n::Lang;
 use crate::model::{
     AgentKind, ContextUsage, ConvRole, ConvStatus, Conversation, HistorySession, HostInfo,
 };
@@ -21,6 +22,8 @@ pub(crate) struct UiPrefs {
     pub(crate) font_size: FontSizePreset,
     #[serde(default)]
     pub(crate) font_style: FontStylePreset,
+    #[serde(default)]
+    pub(crate) lang: Option<Lang>,
     #[serde(default = "default_true")]
     pub(crate) sidebar_open: bool,
     #[serde(default = "default_sidebar_w")]
@@ -51,6 +54,7 @@ impl Default for UiPrefs {
             theme_mode: ThemeMode::Frosted,
             font_size: FontSizePreset::Comfortable,
             font_style: FontStylePreset::Modern,
+            lang: None,
             sidebar_open: true,
             sidebar_width: default_sidebar_w(),
             pinned_keys: HashSet::new(),
@@ -95,6 +99,7 @@ impl State {
             theme_mode: self.theme_mode,
             font_size: self.font_size,
             font_style: self.font_style,
+            lang: Some(crate::i18n::lang()),
             sidebar_open: self.sidebar_open,
             sidebar_width: self.sidebar_width.clamp(210.0, 500.0),
             pinned_keys: self.pinned_keys.clone(),

@@ -14,7 +14,11 @@ mod dispatch;
 pub use cli::{run_ctl_cli, run_mcp_bridge};
 use dispatch::dispatch_request;
 
+#[cfg(not(unix))]
+use std::net::TcpStream as StdTcpStream;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream as StdUnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -22,6 +26,9 @@ use std::sync::OnceLock;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+#[cfg(not(unix))]
+use tokio::net::TcpListener;
+#[cfg(unix)]
 use tokio::net::UnixListener;
 
 use crate::StateHandle;
@@ -93,9 +100,17 @@ pub fn headless_socket_path() -> PathBuf {
 pub fn restore_headless_symlink_if_alive() {
     let hs = headless_socket_path();
     let latest = default_conch_dir().join("rune-ctl.sock");
+    #[cfg(unix)]
     if StdUnixStream::connect(&hs).is_ok() && latest != hs {
         let _ = std::fs::remove_file(&latest);
         let _ = std::os::unix::fs::symlink(&hs, &latest);
+    }
+    #[cfg(not(unix))]
+    if let Ok(addr) = std::fs::read_to_string(&hs) {
+        let addr = addr.trim();
+        if !addr.is_empty() && StdTcpStream::connect(addr).is_ok() && latest != hs {
+            let _ = std::fs::write(&latest, addr);
+        }
     }
 }
 
@@ -109,6 +124,7 @@ pub fn start_control_server(handle: StateHandle) -> PathBuf {
 pub fn start_control_server_ex(handle: StateHandle, headless: bool) -> PathBuf {
     let dir = default_conch_dir();
     let _ = std::fs::create_dir_all(&dir);
+    #[cfg(unix)]
     let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
     let sock_path = if headless {
         dir.join("rune-ctl-headless.sock")
@@ -117,7 +133,19 @@ pub fn start_control_server_ex(handle: StateHandle, headless: bool) -> PathBuf {
     };
     let latest_link = dir.join("rune-ctl.sock");
     // 无头守护已存活时绝不 unlink 既有监听 socket，避免脑裂。
+    #[cfg(unix)]
     if headless && StdUnixStream::connect(&sock_path).is_ok() {
+        eprintln!("[conch-rune] 已有存活无头控制面监听在 {}，跳过重复绑定", sock_path.display());
+        let _ = CONTROL_SOCKET_PATH.set(sock_path.clone());
+        return sock_path;
+    }
+    #[cfg(not(unix))]
+    if headless
+        && std::fs::read_to_string(&sock_path)
+            .ok()
+            .map(|a| StdTcpStream::connect(a.trim()).is_ok())
+            .unwrap_or(false)
+    {
         eprintln!("[conch-rune] 已有存活无头控制面监听在 {}，跳过重复绑定", sock_path.display());
         let _ = CONTROL_SOCKET_PATH.set(sock_path.clone());
         return sock_path;
@@ -127,50 +155,98 @@ pub fn start_control_server_ex(handle: StateHandle, headless: bool) -> PathBuf {
 
     let sock_for_task = sock_path.clone();
     runtime::spawn_bg(async move {
-        let Ok(listener) = UnixListener::bind(&sock_for_task) else {
-            return;
-        };
-        let _ = std::fs::set_permissions(&sock_for_task, std::fs::Permissions::from_mode(0o600));
-        // 仅在同 UID 访问时放行，防止同机其他用户通过控制面注入命令。
-        let self_uid = std::fs::metadata(&sock_for_task)
-            .map(|m| std::os::unix::fs::MetadataExt::uid(&m))
-            .ok();
-        // 无头模式下：若已有存活 GUI 控制面正在服务，不抢占 rune-ctl.sock；否则自动指向无头 socket
-        let gui_alive = headless && StdUnixStream::connect(&latest_link).is_ok();
-        if !gui_alive {
-            let _ = std::fs::remove_file(&latest_link);
-            let _ = std::os::unix::fs::symlink(&sock_for_task, &latest_link);
-        }
-
-        loop {
-            let Ok((stream, _)) = listener.accept().await else {
-                continue;
+        #[cfg(unix)]
+        {
+            let Ok(listener) = UnixListener::bind(&sock_for_task) else {
+                return;
             };
-            if let (Some(expected_uid), Ok(cred)) = (self_uid, stream.peer_cred()) {
-                if cred.uid() != expected_uid {
-                    continue;
-                }
+            let _ = std::fs::set_permissions(&sock_for_task, std::fs::Permissions::from_mode(0o600));
+            // 仅在同 UID 访问时放行，防止同机其他用户通过控制面注入命令。
+            let self_uid = std::fs::metadata(&sock_for_task)
+                .map(|m| std::os::unix::fs::MetadataExt::uid(&m))
+                .ok();
+            // 无头模式下：若已有存活 GUI 控制面正在服务，不抢占 rune-ctl.sock；否则自动指向无头 socket
+            let gui_alive = headless && StdUnixStream::connect(&latest_link).is_ok();
+            if !gui_alive {
+                let _ = std::fs::remove_file(&latest_link);
+                let _ = std::os::unix::fs::symlink(&sock_for_task, &latest_link);
             }
-            let h = handle.clone();
-            tokio::spawn(async move {
-                let (reader, mut writer) = stream.into_split();
-                let mut lines = BufReader::new(reader).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    let trimmed = line.trim();
-                    if trimmed.is_empty() {
+
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    continue;
+                };
+                if let (Some(expected_uid), Ok(cred)) = (self_uid, stream.peer_cred()) {
+                    if cred.uid() != expected_uid {
                         continue;
                     }
-                    let resp = match serde_json::from_str::<CtlRequest>(trimmed) {
-                        Ok(req) => dispatch_request(h.clone(), req).await,
-                        Err(e) => CtlResponse::err(format!("无效请求 JSON：{e}")),
-                    };
-                    let mut out = serde_json::to_string(&resp).unwrap_or_else(|_| r#"{"ok":false,"error":"encode"}"#.into());
-                    out.push('\n');
-                    if writer.write_all(out.as_bytes()).await.is_err() {
-                        break;
-                    }
                 }
-            });
+                let h = handle.clone();
+                tokio::spawn(async move {
+                    let (reader, mut writer) = stream.into_split();
+                    let mut lines = BufReader::new(reader).lines();
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        let resp = match serde_json::from_str::<CtlRequest>(trimmed) {
+                            Ok(req) => dispatch_request(h.clone(), req).await,
+                            Err(e) => CtlResponse::err(format!("无效请求 JSON：{e}")),
+                        };
+                        let mut out = serde_json::to_string(&resp).unwrap_or_else(|_| r#"{"ok":false,"error":"encode"}"#.into());
+                        out.push('\n');
+                        if writer.write_all(out.as_bytes()).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let Ok(listener) = TcpListener::bind("127.0.0.1:0").await else {
+                return;
+            };
+            let Ok(local_addr) = listener.local_addr() else {
+                return;
+            };
+            let addr_str = local_addr.to_string();
+            let _ = std::fs::write(&sock_for_task, &addr_str);
+            let gui_alive = headless
+                && std::fs::read_to_string(&latest_link)
+                    .ok()
+                    .map(|a| StdTcpStream::connect(a.trim()).is_ok())
+                    .unwrap_or(false);
+            if !gui_alive {
+                let _ = std::fs::write(&latest_link, &addr_str);
+            }
+
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    continue;
+                };
+                let h = handle.clone();
+                tokio::spawn(async move {
+                    let (reader, mut writer) = stream.into_split();
+                    let mut lines = BufReader::new(reader).lines();
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        let trimmed = line.trim();
+                        if trimmed.is_empty() {
+                            continue;
+                        }
+                        let resp = match serde_json::from_str::<CtlRequest>(trimmed) {
+                            Ok(req) => dispatch_request(h.clone(), req).await,
+                            Err(e) => CtlResponse::err(format!("无效请求 JSON：{e}")),
+                        };
+                        let mut out = serde_json::to_string(&resp).unwrap_or_else(|_| r#"{"ok":false,"error":"encode"}"#.into());
+                        out.push('\n');
+                        if writer.write_all(out.as_bytes()).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
         }
     });
 

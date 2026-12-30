@@ -1,6 +1,6 @@
 import SwiftUI
 
-#if os(iOS)
+#if os(iOS) && canImport(KernariumLoader)
 import KernariumLoader
 import MetalKit
 import UIKit

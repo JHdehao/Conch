@@ -155,9 +155,9 @@ impl PermissionPolicy {
 
     pub fn description(self) -> &'static str {
         match self {
-            PermissionPolicy::Auto => "Auto：自动执行编辑与命令",
-            PermissionPolicy::Ask => "Ask：写文件与命令前征询确认",
-            PermissionPolicy::ReadOnly => "Read-Only：只读分析，禁止修改文件",
+            PermissionPolicy::Auto => crate::i18n::tr("Auto：自动执行编辑与命令", "Auto: run edits & commands automatically"),
+            PermissionPolicy::Ask => crate::i18n::tr("Ask：写文件与命令前征询确认", "Ask: prompt before file edits & commands"),
+            PermissionPolicy::ReadOnly => crate::i18n::tr("Read-Only：只读分析，禁止修改文件", "Read-Only: inspect only, never modify files"),
         }
     }
 }
@@ -230,7 +230,7 @@ impl HistorySession {
         }
         let trimmed = self.cwd.trim_end_matches('/');
         if trimmed.is_empty() || trimmed == "~" {
-            return format!("{} 会话", self.kind.display_name());
+            return format!("{} {}", self.kind.display_name(), crate::i18n::tr("会话", "session"));
         }
         trimmed.rsplit('/').next().unwrap_or(trimmed).to_string()
     }
@@ -245,13 +245,13 @@ impl HistorySession {
             .unwrap_or(0);
         let diff = (now - self.mtime).max(0);
         if diff < 60 {
-            "刚刚".into()
+            crate::i18n::tr("刚刚", "now").into()
         } else if diff < 3600 {
-            format!("{}m 前", diff / 60)
+            format!("{}{}", diff / 60, crate::i18n::tr("m 前", "m"))
         } else if diff < 86400 {
-            format!("{}h 前", diff / 3600)
+            format!("{}{}", diff / 3600, crate::i18n::tr("h 前", "h"))
         } else {
-            format!("{}d 前", diff / 86400)
+            format!("{}{}", diff / 86400, crate::i18n::tr("d 前", "d"))
         }
     }
 }
@@ -353,19 +353,19 @@ impl AgentUsageSnapshot {
         vec![
             ContextSegment {
                 kind: "system".into(),
-                label: "系统与规则".into(),
+                label: crate::i18n::tr("系统与规则", "System & Rules").into(),
                 tokens: sys_tok,
                 window_fraction: sys_frac as f32,
             },
             ContextSegment {
                 kind: "messages".into(),
-                label: "对话消息".into(),
+                label: crate::i18n::tr("对话消息", "Messages").into(),
                 tokens: msg_tok,
                 window_fraction: msg_frac as f32,
             },
             ContextSegment {
                 kind: "tools".into(),
-                label: "工具输出".into(),
+                label: crate::i18n::tr("工具输出", "Tool Outputs").into(),
                 tokens: tool_tok,
                 window_fraction: tool_frac as f32,
             },
@@ -457,7 +457,7 @@ impl DecisionOption {
     }
 
     pub fn default_approve_deny() -> Vec<Self> {
-        vec![Self::approve("允许执行"), Self::deny("拒绝")]
+        vec![Self::approve(crate::i18n::tr("允许执行", "Allow")), Self::deny(crate::i18n::tr("拒绝", "Deny"))]
     }
 }
 
@@ -493,12 +493,12 @@ pub enum ConvStatus {
 impl ConvStatus {
     pub fn label(self) -> &'static str {
         match self {
-            ConvStatus::Idle => "就绪",
-            ConvStatus::Starting => "启动中",
-            ConvStatus::Running => "运行中",
-            ConvStatus::WaitingDecision => "等你回答",
-            ConvStatus::Done => "已完成",
-            ConvStatus::Error => "异常",
+            ConvStatus::Idle => crate::i18n::tr("就绪", "Idle"),
+            ConvStatus::Starting => crate::i18n::tr("启动中", "Starting"),
+            ConvStatus::Running => crate::i18n::tr("运行中", "Running"),
+            ConvStatus::WaitingDecision => crate::i18n::tr("等你回答", "Needs input"),
+            ConvStatus::Done => crate::i18n::tr("已完成", "Done"),
+            ConvStatus::Error => crate::i18n::tr("异常", "Error"),
         }
     }
 
@@ -751,7 +751,7 @@ impl Conversation {
     pub fn latest_summary(&self) -> String {
         for item in self.items.iter().rev() {
             match item {
-                ChatItem::Decision { title, resolved, .. } if !*resolved => return format!("待确认 · {title}"),
+                ChatItem::Decision { title, resolved, .. } if !*resolved => return format!("{} · {title}", crate::i18n::tr("待确认", "Awaiting")),
                 ChatItem::Decision { .. } => {}
                 ChatItem::Assistant { text } => {
                     let s = text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim();

@@ -12,7 +12,7 @@ Native GPU-accelerated cross-platform desktop companion for [Conch](../README.md
   <img src="../docs/screenshots/desktop-room.png" width="76%" alt="Multi-Agent Discussion Room">
 </p>
 
-<sub>Captured with <code>conch-rune --demo --demo-screen {hub,chat,room}</code> (offline synthetic data, zero private hosts).</sub>
+<sub>Captured with <code>conch-rune --demo --lang en --demo-screen {hub,chat,room}</code> (offline synthetic data, zero private hosts). Switch between English and Simplified Chinese anytime from the top bar (<code>EN</code> / <code>中</code>) or via <code>--lang en|zh</code>.</sub>
 
 | Platform | Architectures | Control Plane | Prebuilt CI Artifact |
 | --- | --- | --- | --- |

@@ -58,11 +58,11 @@ pub fn hub_view(state: &State, c: &Palette) -> El {
     }
 
     let wt_toggle = if is_commander_mode {
-        badge("自动隔离 Worktree + 证据验收", c.ok, c.ok_wash)
+        badge(crate::i18n::tr("自动隔离 Worktree + 证据验收", "Isolated Worktree + Verify"), c.ok, c.ok_wash)
     } else {
         tab_chip(
             "toggle-wt",
-            if state.launch_worktree { "⎇ Worktree" } else { "⎇ 直接目录" },
+            if state.launch_worktree { "⎇ Worktree" } else { crate::i18n::tr("⎇ 直接目录", "⎇ Direct") },
             state.launch_worktree,
             c,
         )
@@ -74,19 +74,19 @@ pub fn hub_view(state: &State, c: &Palette) -> El {
 
     let has_prompt = !state.launch_prompt.text.trim().is_empty() || !state.hub_attachments.is_empty();
     let launch_btn_label = if is_commander_mode {
-        format!("↑ 启动总控 ({})", state.launch_commander_agent.short_badge())
+        format!("{} ({})", crate::i18n::tr("↑ 启动总控", "↑ Commander"), state.launch_commander_agent.short_badge())
     } else if selected_cnt > 1 {
-        format!("↑ 并行派发 ({selected_cnt})")
+        format!("{} ({selected_cnt})", crate::i18n::tr("↑ 并行派发", "↑ Launch"))
     } else {
-        "↑ 启动".to_string()
+        crate::i18n::tr("↑ 启动", "↑ Launch").to_string()
     };
 
     let launch_placeholder = if is_commander_mode {
-        "输入总目标，总控将自动拆单、开隔离窗口并审核战报…"
+        crate::i18n::tr("输入总目标，总控将自动拆单、开隔离窗口并审核战报…", "Enter goal — Commander will split tasks into isolated worktrees…")
     } else if selected_cnt > 1 {
-        "输入并行任务，将同时派发至选中代理…"
+        crate::i18n::tr("输入并行任务，将同时派发至选中代理…", "Enter parallel task for selected agents…")
     } else {
-        "输入指令…"
+        crate::i18n::tr("输入指令…", "Enter prompt…")
     };
 
     let cur_perm = state.launch_permission;
@@ -159,7 +159,7 @@ pub fn hub_view(state: &State, c: &Palette) -> El {
                 let label = if *online {
                     hname.clone()
                 } else {
-                    format!("{hname} (离线)")
+                    format!("{hname} ({})", crate::i18n::tr("离线", "offline"))
                 };
                 menu = menu.item(PopupItem::new(hid.clone(), label).checked(st.launch_host == *hid));
             }
@@ -195,19 +195,19 @@ pub fn hub_view(state: &State, c: &Palette) -> El {
                     .center_y()
                     .border_sides([0.0, 0.0, 1.0, 0.0], c.hairline)
                     .child(
-                        tab_chip("hub-mode-par", "⊞ 并行", !is_commander_mode, c).on_press(|st: &mut State| {
+                        tab_chip("hub-mode-par", crate::i18n::tr("⊞ 并行", "⊞ Parallel"), !is_commander_mode, c).on_press(|st: &mut State| {
                             st.launch_mode = HubLaunchMode::Parallel;
                         }),
                     )
                     .child(
-                        tab_chip("hub-mode-cmd", "总控指挥官", is_commander_mode, c)
+                        tab_chip("hub-mode-cmd", crate::i18n::tr("总控指挥官", "Commander"), is_commander_mode, c)
                             .help("一个总窗口发号施令，跨机派发隔离 Worker 全量展示并审核战报（省 Token）")
                             .on_press(|st: &mut State| {
                                 st.launch_mode = HubLaunchMode::Commander;
                             }),
                     )
                     .child(
-                        ghost_btn("hub-open-room", "讨论室", c)
+                        ghost_btn("hub-open-room", crate::i18n::tr("讨论室", "Room"), c)
                             .help("让多个代理在同一个聊天框里自由讨论与查代码举证")
                             .on_press(|st: &mut State| {
                                 let cwd = st.launch_cwd.text.trim().to_string();
@@ -220,7 +220,7 @@ pub fn hub_view(state: &State, c: &Palette) -> El {
                     .child(el().w(1.0).h(14.0).mx(2.0).fill(c.hairline))
                     .child(host_picker)
                     .child(
-                        line_input("launch-cwd", &state.launch_cwd, "工作目录（如 ~/data/projects/conch-rune）", true, c, |s| {
+                        line_input("launch-cwd", &state.launch_cwd, crate::i18n::tr("工作目录（如 ~/data/projects/conch-rune）", "Working dir (e.g. ~/projects/app)"), true, c, |s| {
                             &mut s.launch_cwd
                         })
                         .w(280.0),
@@ -321,14 +321,14 @@ pub fn hub_view(state: &State, c: &Palette) -> El {
                 .box_shadow(c.glow(c.accent, 8.0))
                 .child(glow_dot(6.0, c.accent, true, c))
                 .child(
-                    text(format!("已选 {sel_count} 个会话"))
+                    text(format!("{sel_count} {}", crate::i18n::tr("个会话已选", "selected")))
                         .font(ty::label_medium())
                         .color(c.ink),
                 )
                 .child(badge(&layout_preview, c.accent, c.panel.alpha(0.85)))
                 .child(el().grow(1.0).min_w(0.0))
                 .child(if !all_selected && visible_ids.len() > 1 {
-                    ghost_btn("fleet-select-all", &format!("全选 ({})", visible_ids.len()), c).on_press(
+                    ghost_btn("fleet-select-all", &format!("{} ({})", crate::i18n::tr("全选", "All"), visible_ids.len()), c).on_press(
                         move |st: &mut State| {
                             st.fleet_selected_convs = all_ids_c.clone();
                         },
@@ -337,7 +337,7 @@ pub fn hub_view(state: &State, c: &Palette) -> El {
                     el()
                 })
                 .child(
-                    ghost_btn("fleet-clear-sel", "取消选择", c)
+                    ghost_btn("fleet-clear-sel", crate::i18n::tr("取消选择", "Clear"), c)
                         .help("放弃全部已选卡片 (Esc)")
                         .on_press(|st: &mut State| {
                             st.clear_fleet_selection();
@@ -347,9 +347,9 @@ pub fn hub_view(state: &State, c: &Palette) -> El {
                     send_pill_btn(
                         "fleet-open-parallel",
                         &if sel_count == 1 {
-                            "打开会话".to_string()
+                            crate::i18n::tr("打开会话", "Open").to_string()
                         } else {
-                            format!("⊞ 并行打开 ({sel_count} 窗格)")
+                            format!("{} ({sel_count})", crate::i18n::tr("⊞ 并行打开", "⊞ Open Tiled"))
                         },
                         true,
                         c,
@@ -372,7 +372,7 @@ pub fn hub_view(state: &State, c: &Palette) -> El {
                 .fill(c.well.alpha(0.32))
                 .border(0.75, c.hairline)
                 .child(
-                    text("点击卡片选中高亮（再次点击放弃），多选后自动排布并行窗格")
+                    text(crate::i18n::tr("点击卡片选中高亮（再次点击放弃），多选后自动排布并行窗格", "Click cards to select for side-by-side split workspace"))
                         .font(ty::label())
                         .color(c.ink_faint)
                         .truncate()
@@ -383,7 +383,7 @@ pub fn hub_view(state: &State, c: &Palette) -> El {
                 .child(if visible_ids.len() >= 2 {
                     ghost_btn(
                         "fleet-open-all-parallel",
-                        &format!("⊞ 全部并行 ({})", visible_ids.len()),
+                        &format!("{} ({})", crate::i18n::tr("⊞ 全部并行", "⊞ Tile All"), visible_ids.len()),
                         c,
                     )
                     .help("直接将当前全部舰队会话自动排布为并行窗格")
@@ -515,8 +515,8 @@ pub fn hub_view(state: &State, c: &Palette) -> El {
         col()
             .w_full()
             .child(section_head(
-                "AGENT FLEET · 并行会话舰队",
-                format!("{running_n} 运行中 · {} 总计", visible_convs.len()),
+                crate::i18n::tr("AGENT FLEET · 并行会话舰队", "AGENT FLEET"),
+                format!("{} {} · {} {}", running_n, crate::i18n::tr("运行中", "active"), visible_convs.len(), crate::i18n::tr("总计", "total")),
                 c,
             ))
             .child(grid)
@@ -561,7 +561,7 @@ pub fn hub_view(state: &State, c: &Palette) -> El {
             .child(text(h.ssh_hostname.as_str()).font(ty::mono_small()).color(c.ink_faint))
             .child(el().grow(1.0).min_w(0.0))
             .child(if h.probing {
-                text("探测中…").font(ty::mono_small()).color(c.accent)
+                text(crate::i18n::tr("探测中…", "Probing…")).font(ty::mono_small()).color(c.accent)
             } else if !avail.is_empty() {
                 agent_row
             } else if !h.last_error.is_empty() {
@@ -576,7 +576,7 @@ pub fn hub_view(state: &State, c: &Palette) -> El {
                             .truncate(),
                     )
             } else {
-                text("暂无代理").font(ty::micro()).color(c.ink_faint)
+                text(crate::i18n::tr("暂无代理", "No agents")).font(ty::micro()).color(c.ink_faint)
             })
             .child(
                 ghost_btn(format!("probe-{}", h.id), "↻", c)
@@ -614,9 +614,9 @@ pub fn hub_view(state: &State, c: &Palette) -> El {
             })
             .child(
                 text(if state.show_offline_hosts {
-                    format!("▾ 离线 / 超时主机（{} 台）", visible_offline.len())
+                    format!("▾ {} ({})", crate::i18n::tr("离线 / 超时主机", "Offline hosts"), visible_offline.len())
                 } else {
-                    format!("▸ 离线 / 超时主机（{} 台已折叠，点击展开）", visible_offline.len())
+                    format!("▸ {} ({})", crate::i18n::tr("离线 / 超时主机，点击展开", "Offline hosts (click to expand)"), visible_offline.len())
                 })
                 .font(ty::label())
                 .color(c.ink_faint),
@@ -676,7 +676,7 @@ pub fn hub_view(state: &State, c: &Palette) -> El {
                     })
                     .child(glow_dot(5.5, if active { c.accent } else { c.ok }, active, c))
                     .child(text(r.topic.as_str()).font(ty::label()).color(c.ink).truncate())
-                    .child(text(format!("{}条", r.public_msg_count())).font(ty::micro()).color(c.ink_faint)),
+                    .child(text(format!("{} {}", r.public_msg_count(), crate::i18n::tr("条", "msgs"))).font(ty::micro()).color(c.ink_faint)),
             );
         }
         strip
@@ -689,8 +689,8 @@ pub fn hub_view(state: &State, c: &Palette) -> El {
         .child(quick_strip)
         .child(fleet_section)
         .child(section_head(
-            "在线主机与代理",
-            format!("{} 台在线 / {} 台配置", online_hosts.len(), state.hosts.len()),
+            crate::i18n::tr("在线主机与代理", "ONLINE HOSTS & AGENTS"),
+            format!("{} / {} {}", online_hosts.len(), state.hosts.len(), crate::i18n::tr("在线", "online")),
             c,
         ))
         .child(hosts_col);

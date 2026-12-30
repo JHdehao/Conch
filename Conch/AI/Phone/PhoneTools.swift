@@ -3,6 +3,8 @@ import ImageIO
 import UniformTypeIdentifiers
 #if os(iOS)
 import UIKit
+#endif
+#if os(iOS) && canImport(ConchWDA)
 import ConchWDA
 #endif
 
@@ -98,7 +100,7 @@ final class PhoneToolbox {
             UserDefaults.standard.set(true, forKey: Self.seenKey)
             return
         }
-        #if os(iOS)
+        #if os(iOS) && canImport(ConchWDA)
         try await WDALauncher.startOnDemand()
         UserDefaults.standard.set(true, forKey: Self.seenKey)
         #else
@@ -113,7 +115,7 @@ final class PhoneToolbox {
         do {
             status = try await wda.get("/status") as? [String: Any]
         } catch {
-            #if os(iOS)
+            #if os(iOS) && canImport(ConchWDA)
             let last = WDALauncher.lastMessage.map { "\n上次启动的结果：\($0)" } ?? ""
             guard WDALauncher.hasPairing else {
                 return "WebDriverAgent 没在运行，这台手机也还没设置手机操控（没有远程配对文件），所以不会自动启动。要用的话按 phone_start_wda 的说明设置一次。" + last

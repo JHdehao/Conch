@@ -108,7 +108,7 @@ fn render_room_setup(state: &State, c: &Palette) -> El {
                             .unwrap_or_else(|| "local".into());
                         let mut menu = PopupMenu::new();
                         for (hid, hname, online) in &h_choices_c {
-                            let lbl = if *online { hname.clone() } else { format!("{hname} (离线)") };
+                            let lbl = if *online { hname.clone() } else { format!("{hname} ({})", crate::i18n::tr("离线", "offline")) };
                             menu = menu.item(PopupItem::new(hid.clone(), lbl).checked(cur_h == *hid));
                         }
                         tx.popup_menu(menu, host_anchor.clone(), move |st: &mut State, picked, _tx| {
@@ -242,7 +242,7 @@ fn render_room_setup(state: &State, c: &Palette) -> El {
                 el().w_full().px(14.0).pt(12.0).pb(6.0).child(composer_input(
                     "room-draft-topic",
                     &draft.topic,
-                    "输入讨论议题，Enter 开始多代理同框讨论…",
+                    crate::i18n::tr("输入讨论议题，Enter 开始多代理同框讨论…", "Enter topic and press Enter to start discussion…"),
                     2,
                     5,
                     c,
@@ -265,7 +265,7 @@ fn render_room_setup(state: &State, c: &Palette) -> El {
                     .child(
                         send_pill_btn(
                             "room-launch-btn",
-                            &format!("↑ 开始 ({enabled_cnt})"),
+                            &format!("{} ({enabled_cnt})", crate::i18n::tr("↑ 开始", "↑ Start")),
                             can_start,
                             c,
                         )
@@ -301,7 +301,7 @@ fn render_room_setup(state: &State, c: &Palette) -> El {
                     .child(glow_dot(6.0, if active { c.accent } else { c.ok }, active, c))
                     .child(text(r.topic.as_str()).font(ty::label_medium()).color(c.ink).truncate().grow(1.0).shrink().min_w(0.0))
                     .child(
-                        text(format!("{} 代理 · {} 条 · {}", r.participants.len(), r.public_msg_count(), r.status.label()))
+                        text(format!("{} {} · {} {} · {}", r.participants.len(), crate::i18n::tr("代理", "agents"), r.public_msg_count(), crate::i18n::tr("条", "msgs"), r.status.label()))
                             .font(ty::micro())
                             .color(c.ink_faint),
                     ),
@@ -311,7 +311,7 @@ fn render_room_setup(state: &State, c: &Palette) -> El {
             .w_full()
             .items_center()
             .pt(18.0)
-            .child(el().w_full().max_w(820.0).child(section_head("RECENT ROOMS", format!("{} 场", state.rooms.len()), c)))
+            .child(el().w_full().max_w(820.0).child(section_head("RECENT ROOMS", format!("{} {}", state.rooms.len(), crate::i18n::tr("场", "rooms")), c)))
             .child(list)
     };
 
@@ -427,7 +427,7 @@ fn render_active_room(_state: &State, room: &DiscussionRoom, c: &Palette) -> El 
                 .child(
                     ghost_btn(
                         "room-pause-btn",
-                        if room.status == RoomStatus::Running { "暂停" } else { "继续" },
+                        if room.status == RoomStatus::Running { crate::i18n::tr("暂停", "Pause") } else { crate::i18n::tr("继续", "Resume") },
                         c,
                     )
                     .on_press(move |st: &mut State| {
@@ -435,7 +435,7 @@ fn render_active_room(_state: &State, room: &DiscussionRoom, c: &Palette) -> El 
                     }),
                 )
                 .child(if room.status != RoomStatus::Summarizing {
-                    ghost_btn("room-sum-btn", "散会纪要", c)
+                    ghost_btn("room-sum-btn", crate::i18n::tr("散会纪要", "Summarize"), c)
                         .help("立即停止讨论并由中立书记员整理结构化纪要")
                         .on_press(move |st: &mut State| {
                             st.finish_and_summarize_room(&rid_sum);
@@ -444,16 +444,16 @@ fn render_active_room(_state: &State, room: &DiscussionRoom, c: &Palette) -> El 
                     el()
                 })
                 .child(if room.status != RoomStatus::Summarizing {
-                    primary_btn("room-handoff-cmd", "转交指挥官", c)
+                    primary_btn("room-handoff-cmd", crate::i18n::tr("转交指挥官", "Hand off"), c)
                         .help("一键将本场讨论共识与纪要交给总控指挥官拆单编码")
                         .on_press(move |st: &mut State| {
                             st.handoff_room_to_commander(&rid_handoff);
                         })
                 } else {
-                    badge("总结中…", c.needs_you, c.needs_you_wash)
+                    badge(crate::i18n::tr("总结中…", "Summarizing…"), c.needs_you, c.needs_you_wash)
                 })
                 .child(
-                    ghost_btn("room-new-btn", "+ 新讨论", c).on_press(|st: &mut State| {
+                    ghost_btn("room-new-btn", crate::i18n::tr("+ 新讨论", "+ New"), c).on_press(|st: &mut State| {
                         st.open_room_view(None);
                     }),
                 ),
@@ -477,9 +477,9 @@ fn render_active_room(_state: &State, room: &DiscussionRoom, c: &Palette) -> El 
                 .radius(radius::ROW)
                 .fill(c.well.alpha(0.45))
                 .border(1.0, c.hairline)
-                .child(text(format!("讨论已收尾：{}", room.end_reason)).font(ty::label()).color(c.ink_muted).grow(1.0))
+                .child(text(format!("{}: {}", crate::i18n::tr("讨论已收尾", "Closed"), room.end_reason)).font(ty::label()).color(c.ink_muted).grow(1.0))
                 .child(
-                    primary_btn("room-end-handoff", "转交总控指挥官落地执行", c).on_press(move |st: &mut State| {
+                    primary_btn("room-end-handoff", crate::i18n::tr("转交总控指挥官落地执行", "Hand off to Commander"), c).on_press(move |st: &mut State| {
                         st.handoff_room_to_commander(&rid_h2);
                     }),
                 ),
@@ -523,7 +523,7 @@ fn render_active_room(_state: &State, room: &DiscussionRoom, c: &Palette) -> El 
                         el().w_full().px(14.0).pt(10.0).pb(4.0).child(
                             rune::text_input(&room.input, ty::body())
                                 .key(format!("room-input-{rid}"))
-                                .placeholder("插话引导方向，或点击上方成员 @点名 提问…", c.ink_faint)
+                                .placeholder(crate::i18n::tr("插话引导方向，或点击上方成员 @点名 提问…", "Steer the room or click a member to @mention…"), c.ink_faint)
                                 .color(c.ink)
                                 .caret(c.accent, c.accent_wash)
                                 .w_full()
@@ -549,23 +549,23 @@ fn render_active_room(_state: &State, room: &DiscussionRoom, c: &Palette) -> El 
                             .center_y()
                             .child(
                                 text(if room.read_only_guard {
-                                    "只读取证保护已开启 · 增量 --resume 省 Token"
+                                    crate::i18n::tr("只读取证保护已开启 · 增量 --resume 省 Token", "Read-only guard on · incremental --resume")
                                 } else {
-                                    "增量 --resume 调度"
+                                    crate::i18n::tr("增量 --resume 调度", "Incremental --resume")
                                 })
                                 .font(ty::micro())
                                 .color(c.ink_faint)
                                 .grow(1.0),
                             )
                             .child(if room.status == RoomStatus::Running {
-                                danger_btn("room-stop-inline", "停止", c).on_press(move |st: &mut State| {
+                                danger_btn("room-stop-inline", crate::i18n::tr("停止", "Stop"), c).on_press(move |st: &mut State| {
                                     st.toggle_room_pause(&rid_stop);
                                 })
                             } else {
                                 el()
                             })
                             .child(
-                                send_pill_btn("room-send-btn", "↑ 插话", has_text, c).on_press(move |st: &mut State| {
+                                send_pill_btn("room-send-btn", crate::i18n::tr("↑ 插话", "↑ Send"), has_text, c).on_press(move |st: &mut State| {
                                     st.send_room_user_message(&rid_send);
                                 }),
                             ),
@@ -636,8 +636,8 @@ fn render_room_message(room_id: &str, idx: usize, msg: &RoomMessage, room: &Disc
                 row()
                     .gap(8.0)
                     .center_y()
-                    .child(badge("会议纪要", c.ink, c.well))
-                    .child(text("已自动同步至本项目共享共识").font(ty::micro()).color(c.ink_faint)),
+                    .child(badge(crate::i18n::tr("会议纪要", "SUMMARY"), c.ink, c.well))
+                    .child(text(crate::i18n::tr("已自动同步至本项目共享共识", "Synced to shared project memory")).font(ty::micro()).color(c.ink_faint)),
             )
             .child(render_markdown(&msg.text, &format!("room-sum-{room_id}-{idx}"), c));
 
@@ -806,7 +806,7 @@ fn render_room_message(room_id: &str, idx: usize, msg: &RoomMessage, room: &Disc
                 })
                 .child(el().grow(1.0))
                 .child(if msg.streaming {
-                    text("发言中…").font(ty::micro()).color(c.accent)
+                    text(crate::i18n::tr("发言中…", "Speaking…")).font(ty::micro()).color(c.accent)
                 } else {
                     el()
                 }),

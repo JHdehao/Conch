@@ -1,6 +1,6 @@
 import Foundation
 import os
-#if os(iOS)
+#if os(iOS) && canImport(KernariumLoader)
 import KernariumLoader
 import Metal
 import UIKit
@@ -43,7 +43,7 @@ final class LinuxVM {
     nonisolated static let guestSSHPort: UInt32 = 22
     nonisolated static let defaultOverlayGiB = 8
 
-    #if os(iOS)
+    #if os(iOS) && canImport(KernariumLoader)
     @ObservationIgnored lazy var displayView: LinuxMetalView = {
         let view = LinuxMetalView(
             frame: CGRect(x: 0, y: 0, width: 390, height: 720),
@@ -81,7 +81,7 @@ final class LinuxVM {
     }
 
     private init() {
-        #if os(iOS)
+        #if os(iOS) && canImport(KernariumLoader)
         let maxVCPU = Self.maximumVCPUCount()
         let savedVCPU = UserDefaults.standard.object(forKey: DefaultsKey.vCPUCount) as? Int
         let cpus = min(max(savedVCPU ?? min(2, maxVCPU), 1), maxVCPU)
@@ -106,7 +106,7 @@ final class LinuxVM {
     // MARK: Capabilities & Settings
 
     nonisolated static var isSupported: Bool {
-        #if os(iOS)
+        #if os(iOS) && canImport(KernariumLoader)
         true
         #else
         false
@@ -118,7 +118,7 @@ final class LinuxVM {
     }
 
     nonisolated static func maximumVCPUCount() -> Int {
-        #if os(iOS)
+        #if os(iOS) && canImport(KernariumLoader)
         let physical = UInt32(max(ProcessInfo.processInfo.processorCount, 1))
         return max(Int(kernarium_runtime_loader_application_vcpu_limit(physical)), 1)
         #else
@@ -127,7 +127,7 @@ final class LinuxVM {
     }
 
     nonisolated static func defaultMemoryMB(forVCPUs cpus: Int) -> Int {
-        #if os(iOS)
+        #if os(iOS) && canImport(KernariumLoader)
         let launch = kernarium_runtime_loader_launch_memory_set()
         let def = Int(kernarium_runtime_loader_default_guest_memory_mib(UInt32(max(cpus, 1)), launch))
         let cap = isLowMemoryHost ? min(1024, maximumMemoryMB(forVCPUs: cpus)) : maximumMemoryMB(forVCPUs: cpus)
@@ -138,7 +138,7 @@ final class LinuxVM {
     }
 
     nonisolated static func maximumMemoryMB(forVCPUs cpus: Int) -> Int {
-        #if os(iOS)
+        #if os(iOS) && canImport(KernariumLoader)
         let maxSet = kernarium_runtime_loader_maximum_memory_set()
         let raw = max(Int(kernarium_runtime_loader_maximum_guest_memory_mib(UInt32(max(cpus, 1)), maxSet)), 512)
         return isLowMemoryHost ? min(raw, 1024) : raw
@@ -203,7 +203,7 @@ final class LinuxVM {
     // MARK: Lifecycle
 
     private func observeLifecycle() {
-        #if os(iOS)
+        #if os(iOS) && canImport(KernariumLoader)
         let center = NotificationCenter.default
         lifecycleObservers = [
             center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
@@ -245,7 +245,7 @@ final class LinuxVM {
     }
 
     func start() async throws {
-        #if os(iOS)
+        #if os(iOS) && canImport(KernariumLoader)
         if phase == .running { return }
         let task: Task<Void, Error>
         if let startTask, !startTask.isCancelled {
@@ -280,7 +280,7 @@ final class LinuxVM {
         }
     }
 
-    #if os(iOS)
+    #if os(iOS) && canImport(KernariumLoader)
     private func boot() async throws {
         do {
             stopRequested = false
@@ -445,7 +445,7 @@ final class LinuxVM {
     #endif
 
     func stop() {
-        #if os(iOS)
+        #if os(iOS) && canImport(KernariumLoader)
         stopRequested = true
         if let task = startTask {
             task.cancel()
@@ -465,7 +465,7 @@ final class LinuxVM {
     }
 
     func reset() async {
-        #if os(iOS)
+        #if os(iOS) && canImport(KernariumLoader)
         stop()
         for _ in 0..<80 where guestThreadRunning {
             await Task.detached { try? await Task.sleep(for: .milliseconds(100)) }.value
@@ -489,7 +489,7 @@ final class LinuxVM {
     }
 
     private func importRootfs(from url: URL, abortBoot: Bool) async throws {
-        #if os(iOS)
+        #if os(iOS) && canImport(KernariumLoader)
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
         let ext = url.pathExtension.lowercased()
@@ -533,7 +533,7 @@ final class LinuxVM {
     /// 删掉当前基础镜像并从分发地址重新下载：验证下载路径，或换回官方镜像。
     /// overlay 磁盘保留（它与镜像版本无关时可直接复用；不兼容时 init 会重建）。
     func redownloadRootfs() async throws {
-        #if os(iOS)
+        #if os(iOS) && canImport(KernariumLoader)
         stop()
         for _ in 0..<80 where guestThreadRunning {
             await Task.detached { try? await Task.sleep(for: .milliseconds(100)) }.value
@@ -560,7 +560,7 @@ final class LinuxVM {
     }
 
     private func downloadRootfs(from url: URL, abortBoot: Bool) async throws {
-        #if os(iOS)
+        #if os(iOS) && canImport(KernariumLoader)
         let fm = FileManager.default
         let staging = fm.temporaryDirectory.appending(path: "linux-rootfs-download.erofs")
         try? fm.removeItem(at: staging)
@@ -697,7 +697,7 @@ final class LinuxVM {
         timeout: TimeInterval,
         connectTimeoutMs: UInt32 = 3000
     ) async throws -> CommandResult {
-        #if os(iOS)
+        #if os(iOS) && canImport(KernariumLoader)
         let stop = StopFlag()
         let result = try await withTaskCancellationHandler {
             try await Task.detached {
@@ -975,7 +975,7 @@ final class ConsoleRelay: @unchecked Sendable {
     }
 
     func send(_ data: Data) {
-        #if os(iOS)
+        #if os(iOS) && canImport(KernariumLoader)
         guard !data.isEmpty else { return }
         let isAttached = lock.withLock { attached }
         guard isAttached else { return }
@@ -1001,7 +1001,7 @@ final class ConsoleRelay: @unchecked Sendable {
     }
 
     func applyCurrentSize() {
-        #if os(iOS)
+        #if os(iOS) && canImport(KernariumLoader)
         let current = lock.withLock { (attached, size) }
         guard current.0 else { return }
         let targetSize = current.1
@@ -1055,7 +1055,7 @@ private final class ResumeGate: @unchecked Sendable {
     }
 }
 
-#if os(iOS)
+#if os(iOS) && canImport(KernariumLoader)
 /// Runs one shell script over Kernarium's Virtio-vsock channel (`AF_VSOCK` port 7070).
 private enum VsockJobChannel {
     private static let groupLine = "__CONCH_PGID__ "
@@ -1336,7 +1336,7 @@ private func shellQuote(_ string: String) -> String {
 }
 
 
-#if os(iOS)
+#if os(iOS) && canImport(KernariumLoader)
 /// 带进度的基础镜像下载：URLSession 的 downloadTask 回调里报百分比，
 /// 完成时把临时文件移到调用方指定的位置。
 final class RootfsDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {

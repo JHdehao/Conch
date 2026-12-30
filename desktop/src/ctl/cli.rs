@@ -1,6 +1,9 @@
 //! `conch-rune ctl` CLI 与标准 JSON-RPC 2.0 `conch-rune mcp` stdio 桥。
 
 use std::io::{BufRead, Write};
+#[cfg(not(unix))]
+use std::net::TcpStream as StdTcpStream;
+#[cfg(unix)]
 use std::os::unix::net::UnixStream as StdUnixStream;
 use std::path::Path;
 
@@ -9,9 +12,10 @@ use serde_json::{Value, json};
 
 use super::{CtlRequest, CtlResponse, default_socket_path, headless_socket_path, is_default_ctl_symlink_path};
 
-/// 同步向本地控制面 Unix Socket 发送一次 JSON 请求（供 `ctl` CLI 与 `mcp` stdio 桥复用）。
-/// 若默认 `rune-ctl.sock` 指向已退出的旧 GUI，自动回退连接独立无头守护 `rune-ctl-headless.sock` 并修复软链。
+/// 同步向本地控制面发送一次 JSON 请求（Unix Domain Socket / Windows Localhost TCP），供 `ctl` CLI 与 `mcp` stdio 桥复用。
+/// 若默认 `rune-ctl.sock` 指向已退出的旧 GUI，自动回退连接独立无头守护 `rune-ctl-headless.sock` 并修复指针。
 pub fn send_ctl_sync(sock_path: &Path, req: &CtlRequest) -> Result<CtlResponse, String> {
+    #[cfg(unix)]
     let mut stream = match StdUnixStream::connect(sock_path) {
         Ok(s) => s,
         Err(first_err) => {
@@ -27,6 +31,35 @@ pub fn send_ctl_sync(sock_path: &Path, req: &CtlRequest) -> Result<CtlResponse, 
                 }
             } else {
                 return Err(format!("无法连接 Conch-Rune 控制面（{}）：{first_err}", sock_path.display()));
+            }
+        }
+    };
+    #[cfg(not(unix))]
+    let mut stream = {
+        let connect_file = |p: &Path| -> Result<StdTcpStream, String> {
+            let addr = std::fs::read_to_string(p)
+                .map_err(|e| format!("无法读取控制面地址文件（{}）：{e}", p.display()))?;
+            StdTcpStream::connect(addr.trim())
+                .map_err(|e| format!("无法连接 Conch-Rune 控制面（{}）：{e}", addr.trim()))
+        };
+        match connect_file(sock_path) {
+            Ok(s) => s,
+            Err(first_err) => {
+                let hs = headless_socket_path();
+                if is_default_ctl_symlink_path(sock_path) && sock_path != hs {
+                    if let Ok(addr) = std::fs::read_to_string(&hs) {
+                        if let Ok(s) = StdTcpStream::connect(addr.trim()) {
+                            let _ = std::fs::write(sock_path, addr.trim());
+                            s
+                        } else {
+                            return Err(first_err);
+                        }
+                    } else {
+                        return Err(first_err);
+                    }
+                } else {
+                    return Err(first_err);
+                }
             }
         }
     };

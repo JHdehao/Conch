@@ -49,7 +49,7 @@ Conch is a cross-device coding-agent workspace and SSH/Mosh client:
 - Localized: Simplified Chinese, English, Traditional Chinese.
 
 ### Desktop (`desktop/`, Linux / macOS / Windows)
-- **Native GPU UI**: Rust + Rune, zero Electron, zero external C/GTK runtime bloat — builds natively for Linux (`x86_64`/`aarch64`), macOS (`arm64`/`x86_64`), and Windows (`x86_64`).
+- **Native GPU UI**: Rust + Rune, zero Electron, zero external C/GTK runtime bloat — builds natively for Linux (`x86_64`/`aarch64`), macOS (`arm64`/`x86_64`), and Windows (`x86_64`). Bilingual UI (**English / Simplified Chinese**), auto-detected from system locale, switchable from the top bar (`EN` / `中`), or forced with `--lang en|zh`.
 - **Zero-Hue Graphite Theme & Dynamic Typography**: segmented sidebar (`All / Needs / Active`), host filter pills with live online status, `Ctrl+K` live search, code-block copy buttons, and live font scale (85%–150%) + 5 font style presets via top-bar `Aa` (`Ctrl+=`, `Ctrl+-`, `Ctrl+0`).
 - **Commander Orchestration**: dispatch isolated git-worktree workers across local and remote SSH hosts with verification commands.
 - **Multi-Agent Rooms**: structured multi-agent discussions with `@mention` routing, delta context delivery, and actionable outcomes.
@@ -125,8 +125,8 @@ Conch 是一个面向 AI 编程时代的跨端工作台与原生 SSH/Mosh 客户
 - **全平台原生 GPU 桌面端 & 无头守护进程（`desktop/`）**：Rust + [Rune](https://github.com/anomalyco/rune) 编写，支持 **Linux (`x86_64`/`arm64`)、macOS (`arm64`/`x86_64`)、Windows (`x86_64`)**，零 Electron、零云端中继，直读 `~/.ssh/config` 统一纳管本机与多台远端机器上的 Agent；支持 Commander 跨机 Git Worktree 编排、多 Agent `@mention` 讨论室、与手机端协议级对齐的实时审批同步、实时全局字号与字体风格切换，以及 24×7 后台 `--headless` 模式。
 
 <p align="center">
-  <img src="docs/screenshots/desktop-hub.png" width="48%" alt="desktop fleet hub">
-  <img src="docs/screenshots/desktop-room.png" width="48%" alt="desktop multi-agent discussion room">
+  <img src="docs/screenshots/desktop-zh-hub.png" width="48%" alt="desktop fleet hub">
+  <img src="docs/screenshots/desktop-zh-room.png" width="48%" alt="desktop multi-agent discussion room">
 </p>
 <p align="center">
   <img src="docs/screenshots/zh-Hans-chat.png" width="200" alt="chat">

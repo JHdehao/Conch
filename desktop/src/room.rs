@@ -57,9 +57,9 @@ pub enum RoomScheduleMode {
 impl RoomScheduleMode {
     pub fn label(self) -> &'static str {
         match self {
-            RoomScheduleMode::FreePass => "自由讨论 · PASS 散会",
-            RoomScheduleMode::MentionOnly => "@点名响应",
-            RoomScheduleMode::RoundRobin => "结构化轮辩",
+            RoomScheduleMode::FreePass => crate::i18n::tr("自由讨论 · PASS 散会", "Free · Auto PASS"),
+            RoomScheduleMode::MentionOnly => crate::i18n::tr("@点名响应", "@Mention Only"),
+            RoomScheduleMode::RoundRobin => crate::i18n::tr("结构化轮辩", "Round Robin"),
         }
     }
 
@@ -83,10 +83,10 @@ pub enum RoomStatus {
 impl RoomStatus {
     pub fn label(self) -> &'static str {
         match self {
-            RoomStatus::Running => "讨论中",
-            RoomStatus::Paused => "已暂停",
-            RoomStatus::Summarizing => "整理纪要中",
-            RoomStatus::Finished => "已结束",
+            RoomStatus::Running => crate::i18n::tr("讨论中", "Active"),
+            RoomStatus::Paused => crate::i18n::tr("已暂停", "Paused"),
+            RoomStatus::Summarizing => crate::i18n::tr("整理纪要中", "Summarizing"),
+            RoomStatus::Finished => crate::i18n::tr("已结束", "Finished"),
         }
     }
 
@@ -107,11 +107,11 @@ pub enum ParticipantStatus {
 impl ParticipantStatus {
     pub fn label(self) -> &'static str {
         match self {
-            ParticipantStatus::Idle => "待命",
-            ParticipantStatus::Thinking => "思考中…",
-            ParticipantStatus::Speaking => "发言中",
+            ParticipantStatus::Idle => crate::i18n::tr("待命", "Idle"),
+            ParticipantStatus::Thinking => crate::i18n::tr("思考中…", "Thinking…"),
+            ParticipantStatus::Speaking => crate::i18n::tr("发言中", "Speaking"),
             ParticipantStatus::Passed => "PASS",
-            ParticipantStatus::Error => "异常",
+            ParticipantStatus::Error => crate::i18n::tr("异常", "Error"),
         }
     }
 }

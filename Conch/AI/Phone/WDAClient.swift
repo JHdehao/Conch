@@ -1,5 +1,5 @@
 import Foundation
-#if os(iOS)
+#if os(iOS) && canImport(ConchWDA)
 import ConchWDA
 #endif
 
@@ -138,7 +138,7 @@ enum WDALauncher {
     }
 
     private static func watchIdle() {
-        #if os(iOS)
+        #if os(iOS) && canImport(ConchWDA)
         idleWatch?.cancel()
         idleWatch = Task { @MainActor in
             while !Task.isCancelled, isRunning {
@@ -163,7 +163,7 @@ enum WDALauncher {
     }
 
     private static func phase() -> (code: Int32, message: String) {
-        #if os(iOS)
+        #if os(iOS) && canImport(ConchWDA)
         var buffer = [CChar](repeating: 0, count: 1024)
         let code = conch_wda_status(&buffer, buffer.count)
         return (code, String(cString: buffer))
@@ -173,7 +173,7 @@ enum WDALauncher {
     }
 
     static func start(_ input: JSONValue) async throws -> String {
-        #if os(iOS)
+        #if os(iOS) && canImport(ConchWDA)
         let defaults = UserDefaults.standard
         if let path = input["pairing_file"]?.string {
             let source = try SharedFolder.resolve(path)

@@ -44,7 +44,7 @@ fn short_rel_time(mtime: i64) -> String {
         .unwrap_or(0);
     let diff = (now - mtime).max(0);
     if diff < 60 {
-        "刚刚".into()
+        crate::i18n::tr("刚刚", "now").into()
     } else if diff < 3600 {
         format!("{}m", diff / 60)
     } else if diff < 86400 {
@@ -105,36 +105,36 @@ fn render_sidebar_session_row(state: &State, entry: &SidebarSessionEntry, wide: 
         .radius(radius::DOT)
         .hover(c.btn_hover)
         .cursor(Cursor::Pointer)
-        .help("更多操作")
+        .help(crate::i18n::tr("更多操作", "More actions"))
         .on_press(move |_st: &mut State, tx: &mut Tx| {
             let copy_sub = {
                 let mut m = PopupMenu::new()
-                    .item(PopupItem::new("copy_title", "复制标题"))
-                    .item(PopupItem::new("copy_cwd", "复制工作目录路径"));
+                    .item(PopupItem::new("copy_title", crate::i18n::tr("复制标题", "Copy title")))
+                    .item(PopupItem::new("copy_cwd", crate::i18n::tr("复制工作目录路径", "Copy working dir")));
                 if e_menu.session_id.is_some() {
-                    m = m.item(PopupItem::new("copy_sid", "复制 Session ID"));
+                    m = m.item(PopupItem::new("copy_sid", crate::i18n::tr("复制 Session ID", "Copy Session ID")));
                 }
                 m
             };
             let fork_sub = PopupMenu::new()
-                .item(PopupItem::new("fork_cwd", "在同目录新建会话"))
-                .item(PopupItem::new("fork_wt", "新建隔离 Worktree 会话"));
+                .item(PopupItem::new("fork_cwd", crate::i18n::tr("在同目录新建会话", "New session here")))
+                .item(PopupItem::new("fork_wt", crate::i18n::tr("新建隔离 Worktree 会话", "New worktree session")));
             let split_sub = PopupMenu::new()
-                .item(PopupItem::new("split_right", "向右拆分"))
-                .item(PopupItem::new("split_down", "向下拆分"))
-                .item(PopupItem::new("split_replace", "替换当前窗格"));
+                .item(PopupItem::new("split_right", crate::i18n::tr("向右拆分", "Split right")))
+                .item(PopupItem::new("split_down", crate::i18n::tr("向下拆分", "Split down")))
+                .item(PopupItem::new("split_replace", crate::i18n::tr("替换当前窗格", "Replace pane")));
 
             let menu = PopupMenu::new()
-                .item(PopupItem::new("rename", "重命名"))
-                .item(PopupItem::new("pin", if is_pinned { "取消置顶" } else { "置顶" }))
-                .item(PopupItem::new("unread", if is_unread { "标记为已读" } else { "标记为未读" }))
+                .item(PopupItem::new("rename", crate::i18n::tr("重命名", "Rename")))
+                .item(PopupItem::new("pin", if is_pinned { crate::i18n::tr("取消置顶", "Unpin") } else { crate::i18n::tr("置顶", "Pin") }))
+                .item(PopupItem::new("unread", if is_unread { crate::i18n::tr("标记为已读", "Mark read") } else { crate::i18n::tr("标记为未读", "Mark unread") }))
                 .separator()
-                .submenu("复制", copy_sub)
-                .submenu("派生会话", fork_sub)
-                .submenu("分屏", split_sub)
+                .submenu(crate::i18n::tr("复制", "Copy"), copy_sub)
+                .submenu(crate::i18n::tr("派生会话", "Fork"), fork_sub)
+                .submenu(crate::i18n::tr("分屏", "Split"), split_sub)
                 .separator()
-                .item(PopupItem::new("archive", if is_archived { "取消归档" } else { "归档" }))
-                .item(PopupItem::new("delete", "删除").destructive(true));
+                .item(PopupItem::new("archive", if is_archived { crate::i18n::tr("取消归档", "Unarchive") } else { crate::i18n::tr("归档", "Archive") }))
+                .item(PopupItem::new("delete", crate::i18n::tr("删除", "Delete")).destructive(true));
 
             let e_pick = e_menu.clone();
             tx.popup_menu(menu, menu_anchor.clone(), move |st: &mut State, picked, tx| {
@@ -239,7 +239,7 @@ fn render_sidebar_session_row(state: &State, entry: &SidebarSessionEntry, wide: 
                 .gap(4.0)
                 .center_y()
                 .child(el().size(5.0, 5.0).radius(radius::DOT).fill(c.needs_you))
-                .child(text("待回答").font(ty::micro()).color(c.needs_you)),
+                .child(text(crate::i18n::tr("待回答", "Needs input")).font(ty::micro()).color(c.needs_you)),
         );
     } else if is_unread {
         top_line = top_line.child(
@@ -247,10 +247,10 @@ fn render_sidebar_session_row(state: &State, entry: &SidebarSessionEntry, wide: 
                 .gap(4.0)
                 .center_y()
                 .child(el().size(5.0, 5.0).radius(radius::DOT).fill(c.needs_you))
-                .child(text("未读").font(ty::micro()).color(c.needs_you)),
+                .child(text(crate::i18n::tr("未读", "Unread")).font(ty::micro()).color(c.needs_you)),
         );
     } else if entry.is_active {
-        top_line = top_line.child(text("运行").font(ty::micro()).color(c.ok));
+        top_line = top_line.child(text(crate::i18n::tr("运行", "Live")).font(ty::micro()).color(c.ok));
     } else if !entry.time_label.is_empty() {
         top_line = top_line.child(text(entry.time_label.as_str()).font(ty::micro()).color(c.ink_faint));
     }
@@ -395,7 +395,7 @@ pub(super) fn render_sidebar(state: &State, waiting_count: usize, c: &Palette) -
         .child(
             seg_btn(
                 "nav-all-hub",
-                "舰队",
+                crate::i18n::tr("舰队", "Fleet"),
                 if waiting_count > 0 {
                     format!("!{waiting_count}")
                 } else {
@@ -411,7 +411,7 @@ pub(super) fn render_sidebar(state: &State, waiting_count: usize, c: &Palette) -
         .child(
             seg_btn(
                 "nav-room-hub",
-                "讨论室",
+                crate::i18n::tr("讨论室", "Rooms"),
                 if running_rooms > 0 {
                     format!("{running_rooms}")
                 } else if !state.rooms.is_empty() {
@@ -447,8 +447,8 @@ pub(super) fn render_sidebar(state: &State, waiting_count: usize, c: &Palette) -
                 text_input(&state.sidebar_search, ty::label())
                     .key("sidebar-search-inp")
                     .single_line()
-                    .placeholder("搜索会话 / 主机 / 目录…", c.ink_faint)
-                    .label("搜索会话")
+                    .placeholder(crate::i18n::tr("搜索会话 / 主机 / 目录…", "Search sessions / hosts / path…"), c.ink_faint)
+                    .label(crate::i18n::tr("搜索会话", "Search sessions"))
                     .color(c.ink)
                     .caret(c.ink, c.selected_wash)
                     .grow(1.0)
@@ -463,7 +463,7 @@ pub(super) fn render_sidebar(state: &State, waiting_count: usize, c: &Palette) -
                     .radius(radius::DOT)
                     .hover(c.hover)
                     .cursor(Cursor::Pointer)
-                    .help("关闭搜索 (Esc)")
+                    .help(crate::i18n::tr("关闭搜索 (Esc)", "Close search (Esc)"))
                     .on_press(|st: &mut State| {
                         st.sidebar_search_open = false;
                         st.sidebar_search = rune::TextEdit::new("");
@@ -504,14 +504,14 @@ pub(super) fn render_sidebar(state: &State, waiting_count: usize, c: &Palette) -
             st.selected_host = None;
         })
         .child(
-            text("全部")
+            text(crate::i18n::tr("全部", "All"))
                 .font(if all_hosts_sel { ty::label_medium() } else { ty::label() })
                 .color(if all_hosts_sel { c.ink } else { c.ink_muted }),
         );
     if all_hosts_sel {
         all_pill = all_pill.border(0.75, c.edge);
     }
-    pill_items.push((est_pill_w("全部", false), all_pill));
+    pill_items.push((est_pill_w(crate::i18n::tr("全部", "All"), false), all_pill));
 
     let max_inline_hosts = if state.show_hosts_in_sidebar { online_hosts.len() } else { 5 };
     for h in online_hosts.iter().take(max_inline_hosts) {
@@ -537,7 +537,7 @@ pub(super) fn render_sidebar(state: &State, waiting_count: usize, c: &Palette) -
             .fill(if active { c.panel } else { Color::TRANSPARENT })
             .hover(if active { c.panel } else { c.hover })
             .cursor(Cursor::Pointer)
-            .help(format!("筛选主机：{} ({})", h.display_name, h.ssh_hostname))
+            .help(format!("{}: {} ({})", crate::i18n::tr("筛选主机", "Filter host"), h.display_name, h.ssh_hostname))
             .on_press(move |st: &mut State| {
                 st.toggle_selected_host(hid.clone());
             })
@@ -581,7 +581,7 @@ pub(super) fn render_sidebar(state: &State, waiting_count: usize, c: &Palette) -
     }
     if hidden_host_cnt > 0 || state.show_hosts_in_sidebar {
         let fold_lbl = if state.show_hosts_in_sidebar {
-            "收起".to_string()
+            crate::i18n::tr("收起", "Less").to_string()
         } else {
             format!("+{hidden_host_cnt}")
         };
@@ -595,7 +595,7 @@ pub(super) fn render_sidebar(state: &State, waiting_count: usize, c: &Palette) -
                 .radius(radius::CONTROL)
                 .hover(c.hover)
                 .cursor(Cursor::Pointer)
-                .help("展开或收起更多主机")
+                .help(crate::i18n::tr("展开或收起更多主机", "Toggle more hosts"))
                 .on_press(|st: &mut State| {
                     st.show_hosts_in_sidebar = !st.show_hosts_in_sidebar;
                 })
@@ -635,9 +635,9 @@ pub(super) fn render_sidebar(state: &State, waiting_count: usize, c: &Palette) -
                 .px(4.0)
                 .justify_between()
                 .center_y()
-                .child(text("主机").font(ty::micro()).color(c.ink_faint))
+                .child(text(crate::i18n::tr("主机", "Hosts")).font(ty::micro()).color(c.ink_faint))
                 .child(
-                    text(format!("{} 在线", online_hosts.len()))
+                    text(format!("{} {}", online_hosts.len(), crate::i18n::tr("在线", "online")))
                         .font(ty::micro())
                         .color(c.ink_faint.alpha(0.75)),
                 ),
@@ -680,7 +680,7 @@ pub(super) fn render_sidebar(state: &State, waiting_count: usize, c: &Palette) -
             kind: conv.kind,
             cwd: conv.cwd.clone(),
             session_id: conv.session_id.clone(),
-            time_label: if conv.status.is_active() { "运行".into() } else { "打开".into() },
+            time_label: if conv.status.is_active() { crate::i18n::tr("运行", "Live").into() } else { crate::i18n::tr("打开", "Open").into() },
             sort_mtime: i64::MAX - idx as i64,
             is_active: conv.status.is_active(),
             is_waiting: conv.status == ConvStatus::WaitingDecision,
@@ -781,23 +781,23 @@ pub(super) fn render_sidebar(state: &State, waiting_count: usize, c: &Palette) -
                 el().px(6.0)
                     .pt(10.0)
                     .pb(3.0)
-                    .child(text("等你处理").font(ty::micro()).color(c.needs_you)),
+                    .child(text(crate::i18n::tr("等你处理", "NEEDS ATTENTION")).font(ty::micro()).color(c.needs_you)),
             )
             .children(needs_you_entries.iter().map(|e| render_sidebar_session_row(state, e, sb_wide, c)));
     }
     if !working_entries.is_empty() {
         sessions_col = sessions_col
-            .child(el().px(6.0).pt(10.0).pb(3.0).child(text("运行中").font(ty::micro()).color(c.ink_faint)))
+            .child(el().px(6.0).pt(10.0).pb(3.0).child(text(crate::i18n::tr("运行中", "RUNNING")).font(ty::micro()).color(c.ink_faint)))
             .children(working_entries.iter().map(|e| render_sidebar_session_row(state, e, sb_wide, c)));
     }
     if !pinned_entries.is_empty() {
         sessions_col = sessions_col
-            .child(el().px(6.0).pt(10.0).pb(3.0).child(text("置顶").font(ty::micro()).color(c.ink_faint)))
+            .child(el().px(6.0).pt(10.0).pb(3.0).child(text(crate::i18n::tr("置顶", "PINNED")).font(ty::micro()).color(c.ink_faint)))
             .children(pinned_entries.iter().map(|e| render_sidebar_session_row(state, e, sb_wide, c)));
     }
     if !idle_entries.is_empty() {
         sessions_col = sessions_col
-            .child(el().px(6.0).pt(10.0).pb(3.0).child(text("最近会话").font(ty::micro()).color(c.ink_faint)))
+            .child(el().px(6.0).pt(10.0).pb(3.0).child(text(crate::i18n::tr("最近会话", "RECENT")).font(ty::micro()).color(c.ink_faint)))
             .children(idle_entries.iter().take(idle_shown).map(|e| render_sidebar_session_row(state, e, sb_wide, c)));
         if idle_remaining > 0 {
             sessions_col = sessions_col.child(
@@ -813,7 +813,7 @@ pub(super) fn render_sidebar(state: &State, waiting_count: usize, c: &Palette) -
                     .on_press(|st: &mut State| {
                         st.sidebar_idle_limit += 15;
                     })
-                    .child(text(format!("再显示 {idle_remaining} 项")).font(ty::label()).color(c.ink_faint)),
+                    .child(text(format!("{} {idle_remaining}", crate::i18n::tr("再显示", "Show more"))).font(ty::label()).color(c.ink_faint)),
             );
         }
     } else if !search_query.is_empty()
@@ -824,7 +824,7 @@ pub(super) fn render_sidebar(state: &State, waiting_count: usize, c: &Palette) -
         sessions_col = sessions_col.child(
             el().px(8.0)
                 .py(14.0)
-                .child(text("未找到匹配的会话").font(ty::label()).color(c.ink_faint)),
+                .child(text(crate::i18n::tr("未找到匹配的会话", "No matching sessions")).font(ty::label()).color(c.ink_faint)),
         );
     }
     if !archived_entries.is_empty() {
@@ -843,7 +843,7 @@ pub(super) fn render_sidebar(state: &State, waiting_count: usize, c: &Palette) -
                     st.show_archived_in_sidebar = !st.show_archived_in_sidebar;
                 })
                 .child(
-                    text(format!("已归档 ({})", archived_entries.len()))
+                    text(format!("{} ({})", crate::i18n::tr("已归档", "Archived"), archived_entries.len()))
                         .font(ty::micro())
                         .color(c.ink_faint)
                         .grow(1.0),
@@ -884,7 +884,7 @@ pub(super) fn render_sidebar(state: &State, waiting_count: usize, c: &Palette) -
                 .hover(c.hover)
                 .press(c.selected_wash)
                 .cursor(Cursor::Pointer)
-                .help("收起侧边栏 (Ctrl+B)")
+                .help(crate::i18n::tr("收起侧边栏 (Ctrl+B)", "Hide sidebar (Ctrl+B)"))
                 .on_press(|st: &mut State| {
                     st.sidebar_open = !st.sidebar_open;
                     st.save_ui_prefs();
