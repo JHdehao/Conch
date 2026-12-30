@@ -168,7 +168,7 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: [desktop, apple]
-    if: always() && (needs.desktop.result == 'success' || needs.apple.result == 'success')
+    if: always() && (needs.desktop.result != 'skipped' || needs.apple.result != 'skipped')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -185,10 +185,16 @@ jobs:
           set -euo pipefail
           TAG="${{ inputs.tag || github.ref_name }}"
           cd artifacts
-          sha256sum * > SHA256SUMS.txt
+          shopt -s nullglob
+          files=(*)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "No artifacts built"
+            exit 1
+          fi
+          sha256sum "${files[@]}" > SHA256SUMS.txt
           ls -lh
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" * --clobber
+            gh release upload "$TAG" "${files[@]}" SHA256SUMS.txt --clobber
           else
-            gh release create "$TAG" * --title "Conch $TAG" --generate-notes
+            gh release create "$TAG" "${files[@]}" SHA256SUMS.txt --title "Conch $TAG" --generate-notes
           fi

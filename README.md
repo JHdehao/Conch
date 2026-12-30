@@ -2,12 +2,12 @@
 
 **Drive Claude Code, Codex, and multi-host coding agents from iPhone, macOS, Linux, and Windows — over plain SSH. No relay, no account, nothing required on remote servers.**
 
-[中文](#中文)
+[**Website**](https://jhdehao.github.io/Conch/) · [**Releases**](https://github.com/JHdehao/Conch/releases) · [**Discussions**](https://github.com/JHdehao/Conch/discussions) · [中文](#中文)
 
-Conch is a cross-device coding-agent workspace and SSH/Mosh client:
+Conch is an **iOS-first** cross-device coding-agent workspace and SSH/Mosh client with an optional native desktop companion:
 
-- **iOS & macOS Native App (`Conch/`)** — Native SwiftUI SSH / Mosh / VNC client built for coding agents: approval cards, plan review, Lock Screen & Dynamic Island Live Activities, Home Screen widgets, mid-turn interjections, and remote control of desktop orchestrations and multi-agent rooms.
-- **Cross-Platform Desktop & Headless Daemon (`desktop/`)** — Native GPU-accelerated Rust app for **Linux (`x86_64` / `arm64`)**, **macOS (`arm64` / `x86_64`)**, and **Windows (`x86_64`)** ([Rune](https://github.com/anomalyco/rune), zero Electron) with a unified multi-host agent inbox, Commander git-worktree orchestration, multi-agent discussion rooms, protocol-aligned cross-device approvals, and a 24×7 `--headless` daemon controllable from iOS over SSH.
+- **iOS & macOS Native App (`Conch/`, Primary)** — Standalone SwiftUI SSH / Mosh / VNC / userspace Tailscale client built for coding agents: inline approval cards, plan review, Lock Screen & Dynamic Island Live Activities, Home Screen widgets, Linux `/proc` monitor, inline PDF/Office/3D/HTML previews, and a built-in AI operator with 7 on-demand tool groups.
+- **Optional Cross-Platform Desktop Companion & Headless Daemon (`desktop/`)** — Native GPU-accelerated Rust app for **Linux (`x86_64` / `arm64`)**, **macOS (`arm64` / `x86_64`)**, and **Windows (`x86_64`)** ([Rune](https://github.com/anomalyco/rune), zero Electron) with a unified multi-host agent inbox, Commander git-worktree orchestration, multi-agent discussion rooms, protocol-aligned cross-device approvals, and a 24×7 `--headless` daemon controllable from iOS over SSH.
 
 > Status: active beta. Built and used daily; expect rough edges.
 
@@ -52,7 +52,7 @@ Conch is a cross-device coding-agent workspace and SSH/Mosh client:
 - **Live Activities & Widgets**: current step and timer on the Lock Screen and Dynamic Island; Home Screen host status widgets.
 - **Connectivity**: self-written Mosh implementation, auto-reconnect, SSH port forwarding (`TunnelManager`), native VNC viewer, built-in userspace Tailscale node (doesn't take the system VPN slot).
 - **Server Monitor (Linux)**: CPU / memory / disk / network / top processes via `/proc`, nothing to install.
-- **Built-in Assistant (BYOK)**: multi-profile LLM providers, MCP server hub, web search/fetch, browser automation, file tools, and agent handoff.
+- **Built-in AI Operator (BYOK, 7 On-Demand Tool Groups via `load_tools`)**: say host parameters to auto-configure SSH and TailRemote WebRTC/VNC (`add_server`, `configure_remote_desktop`), run the built-in local Linux runtime (`linux_run`) and on-device phone controls, orchestrate 6 coding agents (`ask_coding_agent`: `claude`, `codex`, `agy`, `freehand`, `pi`, `dsh`), diagnose phone/server faults layer by layer (`device_status`, `diagnose_connection`), edit PDF/Office documents, build 3D CAD models (Sculta), browse the web, and connect external MCP servers — with command risk checks and explicit user consent.
 - **Device-to-device sharing** of servers and settings, end-to-end encrypted.
 - Localized: Simplified Chinese, English, Traditional Chinese.
 
@@ -127,10 +127,12 @@ Issues and PRs are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md), [COD
 
 **在 iPhone、macOS、Linux 和 Windows 上驾驶 Claude Code、Codex 与多机 AI 编程代理：直连 SSH，不经中继，不要官方账号，远端服务器什么都不用装。**
 
-Conch 是一个面向 AI 编程时代的跨端工作台与原生 SSH/Mosh 客户端：
+[**官方网站**](https://jhdehao.github.io/Conch/) · [**版本下载**](https://github.com/JHdehao/Conch/releases) · [**社区讨论**](https://github.com/JHdehao/Conch/discussions)
 
-- **iOS & macOS 原生客户端（`Conch/`）**：原生 SwiftUI 编写，支持 SSH / Mosh / VNC / 端口转发，把远端 `claude` / `codex` / ACP 代理变成顺手的移动端/桌面端对话界面——审批卡片、计划确认、Diff 审阅、Worktree 管理、锁屏灵动岛实时进度、桌面小组件、运行中随时插话，以及直接发起/参与电脑端的多机编排与多 Agent 讨论室。
-- **全平台原生 GPU 桌面端 & 无头守护进程（`desktop/`）**：Rust + [Rune](https://github.com/anomalyco/rune) 编写，支持 **Linux (`x86_64`/`arm64`)、macOS (`arm64`/`x86_64`)、Windows (`x86_64`)**，零 Electron、零云端中继，直读 `~/.ssh/config` 统一纳管本机与多台远端机器上的 Agent；支持 Commander 跨机 Git Worktree 编排、多 Agent `@mention` 讨论室、与手机端协议级对齐的实时审批同步、实时全局字号与字体风格切换，以及 24×7 后台 `--headless` 模式。
+Conch 是一个以 **iPhone 原生客户端为主力**、可选配轻量桌面伴侣的跨端 AI 编程工作台与 SSH/Mosh 客户端：
+
+- **iOS & macOS 原生客户端（`Conch/`，主力端）**：完全独立的 SwiftUI 客户端，集成 SSH / Mosh / 用户态 Tailscale / VNC / 端口转发、Linux `/proc` 实时监控、内联文档（PDF/Word/PPT/Excel）与 3D/音频/HTML 预览、锁屏灵动岛实时活动、桌面小组件，以及搭载 **7 大按需工具组（`load_tools`）** 的内置超级助手。
+- **可选全平台原生 GPU 桌面伴侣 & 无头守护进程（`desktop/`）**：Rust + [Rune](https://github.com/anomalyco/rune) 编写，支持 **Linux (`x86_64`/`arm64`)、macOS (`arm64`/`x86_64`)、Windows (`x86_64`)**，零 Electron、零云端中继，直读 `~/.ssh/config` 统一纳管本机与多台远端机器上的 Agent；支持 Commander 跨机 Git Worktree 编排、多 Agent `@mention` 讨论室、与手机端协议级对齐的实时审批同步，以及 24×7 后台 `--headless` 模式。
 
 <p align="center">
   <a href="docs/media/conch-launch.mp4"><strong>▶ 观看发布宣传片（1080p60 · 32s）</strong></a>
@@ -153,7 +155,8 @@ Conch 是一个面向 AI 编程时代的跨端工作台与原生 SSH/Mosh 客户
 - **零第三方中继**：端到端就是你自己的 SSH 连接（支持内置用户态 Tailscale 节点，不占系统 VPN 位）。
 - **手机 ↔ 电脑跨端联动**：同一套协议的审批卡片在一端处理后另一端自动消退；在电脑/服务器开启 `conch-rune --headless`（附 `systemd --user` 模板），手机随时发起跨机编排、查看进度或在讨论室发言。
 - **为弱网而生**：自研 Mosh、自动 tmux、断线断点续读、半死连接看门狗、历史 gzip 传输。
-- **一站式运维与开发**：SwiftTerm 终端、原生 VNC 远程桌面、SSH 端口转发、Linux `/proc` 实时监控、内置 BYOK AI 助手与 MCP 中心。
+- **内置超级助手（自带密钥，7 大按需工具组 `load_tools`）**：说出主机参数即可自动调用 `add_server` / `configure_remote_desktop` 配置 SSH 与 TailRemote/VNC；自带本地 Linux 环境（`linux_run`）与手机跨 App 操控；通过 `ask_coding_agent` 统一编排 `claude`、`codex`、`agy`、`freehand`、`pi`、`dsh` 六种编程代理；通过 `device_status` + `diagnose_connection` 逐层排查手机与服务器故障；并支持文档读写、3D CAD（Sculta）、内置浏览器与 MCP 服务中心。
+- **一站式运维与开发**：SwiftTerm 终端、原生 VNC 远程桌面、SSH 端口转发、Linux `/proc` 实时监控、端到端加密设备间配置分享与三语界面（简中/英/繁中）。
 
 ### 安装与构建
 
