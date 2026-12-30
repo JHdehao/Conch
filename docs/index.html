@@ -3,18 +3,18 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Conch — Drive every coding agent over plain SSH</title>
-  <meta name="description" content="A native workspace for Claude Code, Codex, and multi host coding agents across iPhone, macOS, Linux, and Windows. Plain SSH, zero relay, zero account, nothing installed on remote servers.">
+  <title>Conch — Your pocket command center for every coding agent</title>
+  <meta name="description" content="iOS native SSH, Mosh, VNC, and Tailscale client for Claude Code, Codex, and ACP coding agents. Live Activities, server monitor, inline PDF/3D previews, BYOK MCP assistant, and optional desktop companion.">
   <meta name="theme-color" content="#000000">
 
   <meta property="og:type" content="website">
-  <meta property="og:title" content="Conch v0.2.0 — Drive every coding agent over plain SSH">
-  <meta property="og:description" content="Native SwiftUI on Apple and Rust + Rune on desktop. Plain SSH, zero relay, zero account, open source under GPL 3.0.">
+  <meta property="og:title" content="Conch v0.2.0 — Pocket command center for coding agents">
+  <meta property="og:description" content="Drive Claude Code, Codex, and ACP from iPhone over plain SSH and Mosh. Live Activities, built in Tailscale, VNC, server monitor, and BYOK MCP assistant.">
   <meta property="og:url" content="https://jhdehao.github.io/Conch/">
   <meta property="og:image" content="https://jhdehao.github.io/Conch/screenshots/launch-poster.png">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="Conch v0.2.0 — Drive every coding agent over plain SSH">
-  <meta name="twitter:description" content="Native SwiftUI on Apple and Rust + Rune on desktop. Plain SSH, zero relay, zero account.">
+  <meta name="twitter:title" content="Conch v0.2.0 — Pocket command center for coding agents">
+  <meta name="twitter:description" content="iOS native SSH/Mosh/VNC/Tailscale client for Claude Code, Codex, and ACP agents, with an optional Rust + Rune desktop companion.">
   <meta name="twitter:image" content="https://jhdehao.github.io/Conch/screenshots/launch-poster.png">
 
   <link rel="icon" type="image/png" href="assets/icon.png">
@@ -31,47 +31,47 @@
     "mainEntity": [
       {
         "@type": "Question",
-        "name": "Do I need to install a daemon or agent on my remote servers?",
+        "name": "Can I use Conch on iPhone alone without installing the desktop app?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "No. Conch uses standard SSH and expects only your existing CLI tools (such as claude, codex, or tmux) on PATH. Nothing extra runs on remote hosts."
+          "text": "Yes. The iOS app is completely standalone with built in SSH, Mosh, userspace Tailscale, SwiftTerm terminal, VNC viewer, Linux monitor, BYOK assistant, and coding agent console. The desktop binary is strictly an optional companion."
         }
       },
       {
         "@type": "Question",
-        "name": "Does Conch require a vendor subscription or third party account?",
+        "name": "Do I need to install any daemon or monitoring plugin on remote servers?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "No. Because Conch drives local and remote CLIs directly over your own SSH connection, vendor subscriptions, API keys, and compatible custom endpoints all work identically."
+          "text": "No. Conch connects over standard SSH, reads Linux metrics directly from /proc, and runs your existing claude, codex, ACP, or tmux tools already on PATH."
         }
       },
       {
         "@type": "Question",
-        "name": "Why is the iOS app shipped as an unsigned IPA?",
+        "name": "Does the built in Tailscale node occupy my iPhone VPN slot?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Conch is not distributed on the App Store yet. Download Conch-unsigned.ipa from GitHub Releases and sign it locally with SideStore or AltStore using a free Apple ID."
+          "text": "No. Conch runs userspace Tailscale inside the app process, leaving your system VPN slot completely free for corporate or personal profiles."
         }
       },
       {
         "@type": "Question",
-        "name": "What happens when my phone switches networks or loses signal?",
+        "name": "Why is the iOS app shipped as an unsigned IPA and how do I install it?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Conch includes a custom Mosh implementation, automatic tmux attachment, half dead SSH channel watchdogs, and byte offset resume so active sessions recover cleanly."
+          "text": "Conch is not on the App Store yet. Download Conch-unsigned.ipa from GitHub Releases and sign it locally with SideStore or AltStore using a free Apple ID, or build with Xcode 26."
         }
       },
       {
         "@type": "Question",
-        "name": "How do approvals stay in sync between iPhone and desktop?",
+        "name": "What happens when my iPhone switches between WiFi and cellular?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Both clients read and write the same remote session stream and byte offset FIFO envelope. Resolving a prompt on one device clears the matching card on the other automatically."
+          "text": "Conch ships a custom Mosh implementation, automatic tmux attachment, half dead SSH channel watchdogs, gzip history transfer, and byte offset resume so sessions recover cleanly."
         }
       },
       {
         "@type": "Question",
-        "name": "What license does Conch use and does it collect telemetry?",
+        "name": "What license does Conch use and does it send telemetry?",
         "acceptedAnswer": {
           "@type": "Answer",
           "text": "Conch is open source under GPL 3.0. There is no telemetry, no relay server, and no external account. Demo screenshots use synthetic local data only."
@@ -93,9 +93,9 @@
       </a>
 
       <div class="nav-links">
-        <a href="#film" data-nav="film" data-i18n="nav_film">Film</a>
-        <a href="#interface" data-nav="interface" data-i18n="nav_interface">Interface</a>
-        <a href="#how" data-nav="how" data-i18n="nav_how">How it works</a>
+        <a href="#mobile-ui" data-nav="mobile-ui" data-i18n="nav_iphone">iPhone</a>
+        <a href="#capabilities" data-nav="capabilities" data-i18n="nav_capabilities">Capabilities</a>
+        <a href="#companion" data-nav="companion" data-i18n="nav_companion">Companion</a>
         <a href="#faq" data-nav="faq" data-i18n="nav_faq">FAQ</a>
       </div>
 
@@ -119,37 +119,37 @@
   <!-- Full height mobile navigation panel -->
   <div id="mobile-drawer" class="mobile-drawer" hidden aria-hidden="true">
     <div class="mobile-drawer-inner">
-      <a class="mobile-link" href="#film" data-i18n="nav_film">Film</a>
-      <a class="mobile-link" href="#interface" data-i18n="nav_interface">Interface</a>
-      <a class="mobile-link" href="#how" data-i18n="nav_how">How it works</a>
+      <a class="mobile-link" href="#mobile-ui" data-i18n="nav_iphone">iPhone</a>
+      <a class="mobile-link" href="#capabilities" data-i18n="nav_capabilities">Capabilities</a>
+      <a class="mobile-link" href="#companion" data-i18n="nav_companion">Companion</a>
       <a class="mobile-link" href="#faq" data-i18n="nav_faq">FAQ</a>
       <a class="mobile-link" href="#download" data-i18n="nav_download">Download</a>
       <div class="mobile-drawer-meta">
-        <button id="mobile-lang-toggle" class="btn-secondary mobile-lang-btn" type="button" data-i18n="mobile_lang_label">Switch to 中文</button>
+        <button id="mobile-lang-toggle" class="btn-secondary" type="button" data-i18n="mobile_lang_label">Switch to 中文</button>
         <a class="mobile-repo-link" href="https://github.com/JHdehao/Conch" target="_blank" rel="noopener noreferrer" data-i18n="proof_repo">GitHub repository</a>
       </div>
     </div>
   </div>
 
   <main id="main">
-    <!-- Hero -->
+    <!-- Hero (iOS First) -->
     <section id="top" class="hero">
       <div class="container hero-inner">
         <p class="proof-pill">
           <span class="status-dot" aria-hidden="true"></span>
-          <span data-i18n="hero_pill">GPL 3.0 · 7 native targets · No relay</span>
+          <span data-i18n="hero_pill">iOS · SSH/Mosh · Tailscale · GPL 3.0</span>
         </p>
 
         <h1 class="hero-title" data-i18n-html="hero_title">
-          Drive every coding agent<br>over plain SSH.
+          Your pocket command center<br>for every coding agent.
         </h1>
 
         <p class="hero-sub" data-i18n="hero_sub">
-          Native apps for iPhone, macOS, Linux, and Windows that connect straight to your own machines for Claude Code, Codex, and ACP sessions. Nothing installed on remote servers.
+          Drive Claude Code, Codex, and ACP directly from iPhone with Lock Screen Live Activities, built in userspace Tailscale, native terminal, VNC viewer, Linux monitor, inline PDF and 3D previews, and a BYOK MCP assistant. Pair the lightweight desktop companion only when you want a bigger screen.
         </p>
 
         <div class="hero-action">
-          <a class="btn-primary" href="#download" data-i18n="cta_primary">Download Conch v0.2.0</a>
+          <a class="btn-primary" href="#download" data-i18n="cta_primary">Download Conch for iOS</a>
           <a class="hero-proof-link" href="https://github.com/JHdehao/Conch" target="_blank" rel="noopener noreferrer">
             <span data-i18n="hero_proof_note">Free and open source · GitHub repository</span>
             <svg width="14" height="14" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
@@ -175,181 +175,205 @@
       </div>
     </section>
 
-    <!-- Problem to solution -->
-    <section class="section reveal">
+    <!-- Section 2: iPhone Hero Showcase (Primary Product) -->
+    <section id="mobile-ui" class="section reveal">
       <div class="container">
         <div class="section-head">
-          <p class="eyebrow" data-i18n="cmp_eyebrow">Why Conch exists</p>
-          <h2 class="section-title" data-i18n="cmp_title">Skip the relay layer entirely.</h2>
+          <p class="eyebrow" data-i18n="mob_eyebrow">Primary client · iPhone and iPad</p>
+          <h2 class="section-title" data-i18n="mob_title">Built for one thumb, not a shrunk terminal.</h2>
+          <p class="section-sub" data-i18n="mob_sub">Captured from the built in offline demo mode with synthetic hosts and zero real credentials.</p>
         </div>
 
-        <div class="compare-grid">
-          <article class="compare-card compare-muted">
-            <p class="compare-label" data-i18n="cmp_old_label">The usual remote setup</p>
-            <ul class="compare-list">
-              <li data-i18n="cmp_old_1">Sessions route through vendor relay servers and require subscription logins.</li>
-              <li data-i18n="cmp_old_2">Switching from WiFi to cellular drops half dead SSH channels and loses output.</li>
-              <li data-i18n="cmp_old_3">Tool approvals stay trapped inside a desktop terminal while you are away.</li>
-              <li data-i18n="cmp_old_4">Desktop wrappers ship Electron runtimes consuming hundreds of megabytes of RAM.</li>
-            </ul>
+        <div class="phone-grid">
+          <figure class="phone-card">
+            <div class="phone-outer">
+              <img data-ios="chat" src="screenshots/en-chat.png" alt="Conch iOS chat, highlighted diffs, and mid turn steer" loading="lazy">
+            </div>
+            <figcaption class="phone-title" data-i18n="ios_chat_title">Chat, diffs, and mid turn steer</figcaption>
+            <p class="phone-desc" data-i18n="ios_chat_desc">Inspect syntax highlighted diffs, git worktrees, per turn billing usage, and steer agents mid run.</p>
+          </figure>
+
+          <figure class="phone-card">
+            <div class="phone-outer">
+              <img data-ios="approval" src="screenshots/en-approval.png" alt="Conch iOS inline tool approval card" loading="lazy">
+            </div>
+            <figcaption class="phone-title" data-i18n="ios_approval_title">Inline tool approval</figcaption>
+            <p class="phone-desc" data-i18n="ios_approval_desc">Allow once, allow for the conversation, or deny with Lock Screen and Dynamic Island status updates.</p>
+          </figure>
+
+          <figure class="phone-card">
+            <div class="phone-outer">
+              <img data-ios="plan" src="screenshots/en-plan.png" alt="Conch iOS plan review and AskUserQuestion cards" loading="lazy">
+            </div>
+            <figcaption class="phone-title" data-i18n="ios_plan_title">Plan review and questions</figcaption>
+            <p class="phone-desc" data-i18n="ios_plan_desc">Review architecture plans and answer AskUserQuestion prompts away from your desk.</p>
+          </figure>
+
+          <figure class="phone-card">
+            <div class="phone-outer">
+              <img data-ios="agents" src="screenshots/en-agents.png" alt="Conch iOS multi host agents inbox" loading="lazy">
+            </div>
+            <figcaption class="phone-title" data-i18n="ios_agents_title">Multi host agent inbox</figcaption>
+            <p class="phone-desc" data-i18n="ios_agents_desc">Switch across claude, codex, and ACP sessions on multiple SSH and Tailscale machines instantly.</p>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 3: 6 Core Mobile Capabilities Matrix -->
+    <section id="capabilities" class="section reveal">
+      <div class="container">
+        <div class="section-head">
+          <p class="eyebrow" data-i18n="cap_eyebrow">Mobile capabilities</p>
+          <h2 class="section-title" data-i18n="cap_title">A full engineering workstation in SwiftUI.</h2>
+          <p class="section-sub" data-i18n="cap_sub">Every feature below runs natively on iPhone and iPad with zero relay server and nothing installed on remote hosts.</p>
+        </div>
+
+        <div class="cap-grid">
+          <article class="cap-card">
+            <div class="cap-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 256 256" fill="currentColor">
+                <path d="M216,40H40A16,16,0,0,0,24,56V200a16,16,0,0,0,16,16H216a16,16,0,0,0,16-16V56A16,16,0,0,0,216,40Zm0,160H40V56H216V200ZM74.34,154.34a8,8,0,0,1,0-11.31L97.37,120,74.34,97a8,8,0,0,1,11.32-11.32l28.68,28.69a8,8,0,0,1,0,11.31L85.66,154.34a8,8,0,0,1-11.32,0ZM128,160h48a8,8,0,0,1,0,16H128a8,8,0,0,1,0-16Z"/>
+              </svg>
+            </div>
+            <h3 data-i18n="cap_1_title">Coding agents and rich previews</h3>
+            <p data-i18n="cap_1_desc">Drive claude, codex, ACP, and shell with slash commands, /model, @ file completion, and mid turn steer. Preview PDF, Word, PPT, and Excel via QuickLook plus inline 3D GLB, audio, and HTML cards.</p>
           </article>
 
-          <article class="compare-card compare-active">
-            <p class="compare-label" data-i18n="cmp_new_label">How Conch handles it</p>
-            <ul class="compare-list">
-              <li data-i18n="cmp_new_1">Direct SSH and built in userspace Tailscale drive any CLI, API key, or endpoint.</li>
-              <li data-i18n="cmp_new_2">Custom Mosh, automatic tmux, and byte offset resume recover cleanly after drops.</li>
-              <li data-i18n="cmp_new_3">Approve tools on Lock Screen or Dynamic Island and watch desktop cards clear live.</li>
-              <li data-i18n="cmp_new_4">Pure SwiftUI on Apple and Rust + Rune GPU binaries on desktop with zero Electron.</li>
-            </ul>
+          <article class="cap-card">
+            <div class="cap-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 256 256" fill="currentColor">
+                <path d="M176,16H80A24,24,0,0,0,56,40V216a24,24,0,0,0,24,24h96a24,24,0,0,0,24-24V40A24,24,0,0,0,176,16Zm8,200a8,8,0,0,1-8,8H80a8,8,0,0,1-8-8V40a8,8,0,0,1,8-8h96a8,8,0,0,1,8,8ZM152,56a8,8,0,0,1-8,8H112a8,8,0,0,1,0-16h32A8,8,0,0,1,152,56Z"/>
+              </svg>
+            </div>
+            <h3 data-i18n="cap_2_title">Lock Screen and Dynamic Island</h3>
+            <p data-i18n="cap_2_desc">Live Activities track the active step and elapsed timer right on your Lock Screen and Dynamic Island. Home Screen widgets keep live host status visible at a glance.</p>
+          </article>
+
+          <article class="cap-card">
+            <div class="cap-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="9"/>
+                <path d="M3 12h18"/>
+                <path d="M12 3a14.5 14.5 0 0 1 0 18"/>
+                <path d="M12 3a14.5 14.5 0 0 0 0 18"/>
+              </svg>
+            </div>
+            <h3 data-i18n="cap_3_title">Custom Mosh and userspace Tailscale</h3>
+            <p data-i18n="cap_3_desc">Self written Mosh, automatic tmux, byte offset resume, half dead SSH watchdogs, and gzip history transfer. Built in userspace Tailscale leaves your system VPN slot free, paired with SSH port forwarding.</p>
+          </article>
+
+          <article class="cap-card">
+            <div class="cap-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 256 256" fill="currentColor">
+                <path d="M208,40H48A24,24,0,0,0,24,64V176a24,24,0,0,0,24,24h72v16H96a8,8,0,0,0,0,16h64a8,8,0,0,0,0-16H136V200h72a24,24,0,0,0,24-24V64A24,24,0,0,0,208,40Zm8,136a8,8,0,0,1-8,8H48a8,8,0,0,1-8-8V64a8,8,0,0,1,8-8H208a8,8,0,0,1,8,8Z"/>
+              </svg>
+            </div>
+            <h3 data-i18n="cap_4_title">Terminal, VNC, and server monitor</h3>
+            <p data-i18n="cap_4_desc">SwiftTerm native scrolling terminal, built in RFB/VNC remote desktop, zero install Linux /proc monitor for CPU, memory, disk, network, and top processes, plus an in app browser.</p>
+          </article>
+
+          <article class="cap-card">
+            <div class="cap-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 256 256" fill="currentColor">
+                <path d="M197.58,129.06,146,110l-19-51.62a15.92,15.92,0,0,0-29.88,0L78,110l-51.62,19a15.92,15.92,0,0,0,0,29.88L78,178l19,51.62a15.92,15.92,0,0,0,29.88,0L146,178l51.62-19a15.92,15.92,0,0,0,0-29.88ZM137,164.22a8,8,0,0,0-4.74,4.74L112,223.85,91.78,169A8,8,0,0,0,87,164.22L32.15,144,87,123.78A8,8,0,0,0,91.78,119L112,64.15,132.22,119a8,8,0,0,0,4.74,4.74L191.85,144Z"/>
+              </svg>
+            </div>
+            <h3 data-i18n="cap_5_title">BYOK assistant and MCP hub</h3>
+            <p data-i18n="cap_5_desc">Built in multi profile assistant supporting custom LLM keys, MCP server hub, web search and fetch, browser automation, file tools, and one tap handoff to remote coding agents.</p>
+          </article>
+
+          <article class="cap-card">
+            <div class="cap-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 256 256" fill="currentColor">
+                <path d="M208,80H176V56a48,48,0,0,0-96,0V80H48A16,16,0,0,0,32,96V208a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V96A16,16,0,0,0,208,80ZM96,56a32,32,0,0,1,64,0V80H96ZM208,208H48V96H208V208Zm-68-56a12,12,0,1,1-12-12A12,12,0,0,1,140,152Z"/>
+              </svg>
+            </div>
+            <h3 data-i18n="cap_6_title">Encrypted sharing and three languages</h3>
+            <p data-i18n="cap_6_desc">End to end encrypted device to device sharing of server profiles and settings. Localized in Simplified Chinese, English, and Traditional Chinese, with an offline demo mode built in.</p>
           </article>
         </div>
       </div>
     </section>
 
-    <!-- Mandatory Tagline Reveal Section (B11) -->
+    <!-- Section 4: Mandatory Tagline Reveal Section (B11) -->
     <section id="tagline" class="tagline-section" aria-label="Product statement">
       <div class="container">
         <p id="tagline-reveal" class="tagline-text" data-i18n-tagline="tagline_statement">
-          Your code stays on your machines. Your agents answer on your phone. Approve once and every screen clears together.
+          Leave your laptop in the bag. Approve tools on Lock Screen, inspect diffs in transit, and keep every server one tap away.
         </p>
       </div>
     </section>
 
-    <!-- Outcome benefits + Interface showcase -->
-    <section id="interface" class="section reveal">
+    <!-- Section 5: Optional Desktop Companion (Supporting Role) -->
+    <section id="companion" class="section reveal">
       <div class="container">
         <div class="section-head">
-          <p class="eyebrow" data-i18n="ben_eyebrow">Capabilities and interface</p>
-          <h2 class="section-title" data-i18n="ben_title">One protocol from desktop to pocket.</h2>
-          <p class="section-sub" data-i18n="ben_sub">Screenshots are captured from the offline demo modes with synthetic hosts and zero real credentials.</p>
+          <p class="eyebrow" data-i18n="comp_eyebrow">Optional desktop companion</p>
+          <h2 class="section-title" data-i18n="comp_title">Need a big screen? Add the lightweight companion.</h2>
+          <p class="section-sub" data-i18n="comp_sub">Conch on iPhone works completely standalone. When you want a multi host desktop view or 24/7 headless orchestration, add conch-rune on Linux, macOS, or Windows. Zero Electron, same SSH approval stream.</p>
         </div>
 
-        <div class="benefits-grid">
-          <article class="benefit-card">
-            <span class="benefit-metric">0</span>
-            <h3 data-i18n="ben_1_title">Remote daemons required</h3>
-            <p data-i18n="ben_1_desc">Connect straight to servers that only have ssh and your coding CLIs on PATH.</p>
-          </article>
-
-          <article class="benefit-card">
-            <span class="benefit-metric">7</span>
-            <h3 data-i18n="ben_2_title">Native release targets</h3>
-            <p data-i18n="ben_2_desc">iOS, macOS SwiftUI, macOS arm64 and x86_64 desktop, Linux x86_64 and arm64, and Windows x86_64.</p>
-          </article>
-
-          <article class="benefit-card">
-            <span class="benefit-metric">54</span>
-            <h3 data-i18n="ben_3_title">Passing desktop tests</h3>
-            <p data-i18n="ben_3_desc">Verified Rust + Rune workspace with live font scaling, Ctrl+K search, and instant EN/中文 UI switching.</p>
-          </article>
-
-          <article class="benefit-card">
-            <span class="benefit-metric">24/7</span>
-            <h3 data-i18n="ben_4_title">Headless orchestration</h3>
-            <p data-i18n="ben_4_desc">Run conch-rune as a systemd user service so iPhone can launch worktree tasks and join discussion rooms anytime.</p>
-          </article>
-        </div>
-
-        <!-- Desktop Interactive Preview -->
-        <div class="showcase-block">
-          <div class="tab-bar" role="tablist" aria-label="Desktop screens">
+        <div class="showcase-block companion-block">
+          <div class="tab-bar" role="tablist" aria-label="Optional desktop companion views">
             <button class="tab-btn active" type="button" role="tab" aria-selected="true" data-tab="hub" data-i18n="tab_hub">Fleet hub</button>
             <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="chat" data-i18n="tab_chat">Approval workspace</button>
             <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="room" data-i18n="tab_room">Agent room</button>
           </div>
 
           <div class="stage-outer">
-            <img id="desktop-preview" class="stage-img" src="screenshots/desktop-hub.png" alt="Conch desktop fleet hub showing active and awaiting approval sessions across four hosts" loading="lazy">
+            <img id="desktop-preview" class="stage-img" src="screenshots/desktop-hub.png" alt="Optional Conch desktop companion fleet hub" loading="lazy">
           </div>
-          <p id="desktop-caption" class="stage-caption" data-i18n="cap_hub">Track active, awaiting approval, and recent sessions across Linux, macOS, and edge nodes in one inbox.</p>
-        </div>
-
-        <!-- iPhone 4 screen showcase -->
-        <div class="mobile-showcase">
-          <div class="mobile-head">
-            <h3 data-i18n="mob_title">Native iOS client</h3>
-            <p data-i18n="mob_sub">Review diffs, approve tool calls, confirm plans, and jump across hosts with one thumb.</p>
-          </div>
-
-          <div class="phone-grid">
-            <figure class="phone-card">
-              <div class="phone-outer">
-                <img data-ios="chat" src="screenshots/en-chat.png" alt="Conch iOS chat and inline diff view" loading="lazy">
-              </div>
-              <figcaption data-i18n="ios_chat">Chat and diff</figcaption>
-            </figure>
-
-            <figure class="phone-card">
-              <div class="phone-outer">
-                <img data-ios="approval" src="screenshots/en-approval.png" alt="Conch iOS inline tool approval card" loading="lazy">
-              </div>
-              <figcaption data-i18n="ios_approval">Tool approval</figcaption>
-            </figure>
-
-            <figure class="phone-card">
-              <div class="phone-outer">
-                <img data-ios="plan" src="screenshots/en-plan.png" alt="Conch iOS plan review card" loading="lazy">
-              </div>
-              <figcaption data-i18n="ios_plan">Plan review</figcaption>
-            </figure>
-
-            <figure class="phone-card">
-              <div class="phone-outer">
-                <img data-ios="agents" src="screenshots/en-agents.png" alt="Conch iOS multi host agents list" loading="lazy">
-              </div>
-              <figcaption data-i18n="ios_agents">Agents and hosts</figcaption>
-            </figure>
-          </div>
+          <p id="desktop-caption" class="stage-caption" data-i18n="cap_hub">Track active and awaiting approval sessions across Linux, macOS, and edge nodes alongside your iPhone.</p>
         </div>
       </div>
     </section>
 
-    <!-- How it works (3 steps) -->
+    <!-- Section 6: How it works (Mobile First 3 Steps) -->
     <section id="how" class="section reveal">
       <div class="container">
         <div class="section-head">
           <p class="eyebrow" data-i18n="how_eyebrow">How it works</p>
-          <h2 class="section-title" data-i18n="how_title">Three steps to multi host control.</h2>
+          <h2 class="section-title" data-i18n="how_title">Three steps starting from your phone.</h2>
         </div>
 
         <div class="steps-grid">
           <article class="step-card">
             <span class="step-num">01</span>
-            <h3 data-i18n="step_1_title">Point at your SSH hosts</h3>
-            <p data-i18n="step_1_desc">Desktop reads your existing ~/.ssh/config automatically. On iOS, connect over plain SSH or enable the built in userspace Tailscale node without taking the system VPN slot.</p>
+            <h3 data-i18n="step_1_title">Install Conch on iPhone</h3>
+            <p data-i18n="step_1_desc">Download Conch-unsigned.ipa and sideload with SideStore or AltStore using a free Apple ID, or build directly with Xcode 26.</p>
           </article>
 
           <article class="step-card">
             <span class="step-num">02</span>
-            <h3 data-i18n="step_2_title">Drive and approve from any screen</h3>
-            <p data-i18n="step_2_desc">Launch claude, codex, or ACP sessions attached to tmux. Both desktop and iPhone share the remote byte offset FIFO stream so resolving one card clears every connected device.</p>
+            <h3 data-i18n="step_2_title">Connect via SSH or built in Tailscale</h3>
+            <p data-i18n="step_2_desc">Add your existing host credentials or enable userspace Tailscale inside the app. Zero extra daemons or monitoring agents required on remote servers.</p>
           </article>
 
           <article class="step-card">
             <span class="step-num">03</span>
-            <h3 data-i18n="step_3_title">Leave orchestration running headless</h3>
-            <p data-i18n="step_3_desc">Run conch-rune in headless mode with the included systemd user template. Dispatch isolated git worktree tasks and steer @mention agent rooms straight from your phone.</p>
+            <h3 data-i18n="step_3_title">Code, monitor, and approve anywhere</h3>
+            <p data-i18n="step_3_desc">Run agents, terminal, VNC, and /proc server checks straight from iPhone. Add conch-rune in headless mode only when you want cross host orchestration rooms.</p>
           </article>
         </div>
       </div>
     </section>
 
-    <!-- Download & Quickstart -->
+    <!-- Section 7: Download (iOS Primary, Desktop Optional) -->
     <section id="download" class="section reveal">
       <div class="container">
         <div class="section-head">
           <p class="eyebrow" data-i18n="dl_eyebrow">Download v0.2.0</p>
-          <h2 class="section-title" data-i18n="dl_title">Install binaries or build from source.</h2>
+          <h2 class="section-title" data-i18n="dl_title">Start on iPhone. Expand whenever you like.</h2>
         </div>
 
         <div class="dl-grid">
-          <article class="dl-card">
+          <article class="dl-card dl-card-primary">
             <div class="dl-head">
-              <h3 data-i18n="dl_apple_title">iOS and macOS</h3>
-              <span class="dl-badge">SwiftUI</span>
+              <h3 data-i18n="dl_apple_title">iPhone and iPad</h3>
+              <span class="dl-badge dl-badge-primary" data-i18n="dl_badge_primary">Primary</span>
             </div>
-            <p data-i18n="dl_apple_desc">Sideload the unsigned IPA through SideStore or AltStore with a free Apple ID, or grab the native macOS arm64 bundle.</p>
+            <p data-i18n="dl_apple_desc">Standalone SwiftUI app with SSH, Mosh, Tailscale, terminal, VNC, server monitor, and AI agent console. Also includes the native macOS arm64 bundle.</p>
             <ul class="dl-files">
               <li><code>Conch-unsigned.ipa</code></li>
               <li><code>Conch-macOS-arm64.zip</code></li>
@@ -359,10 +383,10 @@
 
           <article class="dl-card">
             <div class="dl-head">
-              <h3 data-i18n="dl_desk_title">Desktop binaries</h3>
-              <span class="dl-badge">Rust + Rune</span>
+              <h3 data-i18n="dl_desk_title">Desktop companion</h3>
+              <span class="dl-badge" data-i18n="dl_badge_optional">Optional</span>
             </div>
-            <p data-i18n="dl_desk_desc">Single GPU native executable for Linux, macOS, and Windows. Launch the offline demo with zero SSH configuration.</p>
+            <p data-i18n="dl_desk_desc">Lightweight Rust + Rune GPU binary for Linux, macOS, and Windows when you want a big screen inbox next to your phone.</p>
             <ul class="dl-files">
               <li><code>linux-{x86_64,aarch64}.tar.gz</code></li>
               <li><code>macos-{aarch64,x86_64}.tar.gz</code></li>
@@ -376,10 +400,10 @@
 
           <article class="dl-card">
             <div class="dl-head">
-              <h3 data-i18n="dl_src_title">Source and headless</h3>
-              <span class="dl-badge">Rust 1.85+</span>
+              <h3 data-i18n="dl_src_title">Headless daemon</h3>
+              <span class="dl-badge" data-i18n="dl_badge_optional">Optional</span>
             </div>
-            <p data-i18n="dl_src_desc">Compile locally or run headless with the systemd user template in desktop/systemd for continuous mobile control.</p>
+            <p data-i18n="dl_src_desc">Run conch-rune as a systemd user service so iPhone can launch cross host git worktree tasks and participate in agent rooms 24/7.</p>
             <div class="code-box">
               <pre><code>cd desktop &amp;&amp;
 cargo build --release</code></pre>
@@ -396,7 +420,7 @@ cargo build --release</code></pre>
       </div>
     </section>
 
-    <!-- FAQ (A2 #10 + AEO) -->
+    <!-- Section 8: FAQ -->
     <section id="faq" class="section reveal">
       <div class="container faq-container">
         <div class="section-head">
@@ -407,47 +431,47 @@ cargo build --release</code></pre>
         <div class="faq-list">
           <details class="faq-item">
             <summary>
-              <span data-i18n="faq_q1">Do I need to install a daemon or agent on my remote servers?</span>
+              <span data-i18n="faq_q1">Can I use Conch on iPhone alone without installing the desktop app?</span>
               <span class="faq-plus" aria-hidden="true"></span>
             </summary>
-            <p data-i18n="faq_a1">No. Conch uses standard SSH and expects only your existing CLI tools such as claude, codex, or tmux on PATH. Nothing extra runs on remote hosts.</p>
+            <p data-i18n="faq_a1">Yes. The iOS app is completely standalone with built in SSH, Mosh, userspace Tailscale, SwiftTerm terminal, VNC viewer, Linux monitor, BYOK assistant, and coding agent console. The desktop binary is strictly an optional companion.</p>
           </details>
 
           <details class="faq-item">
             <summary>
-              <span data-i18n="faq_q2">Does Conch require a vendor subscription or third party account?</span>
+              <span data-i18n="faq_q2">Do I need to install any daemon or monitoring plugin on remote servers?</span>
               <span class="faq-plus" aria-hidden="true"></span>
             </summary>
-            <p data-i18n="faq_a2">No. Because Conch drives local and remote CLIs directly over your own SSH connection, vendor subscriptions, API keys, and compatible custom endpoints all work identically.</p>
+            <p data-i18n="faq_a2">No. Conch connects over standard SSH, reads Linux metrics directly from /proc, and runs your existing claude, codex, ACP, or tmux tools already on PATH.</p>
           </details>
 
           <details class="faq-item">
             <summary>
-              <span data-i18n="faq_q3">Why is the iOS app shipped as an unsigned IPA?</span>
+              <span data-i18n="faq_q3">Does the built in Tailscale node occupy my iPhone VPN slot?</span>
               <span class="faq-plus" aria-hidden="true"></span>
             </summary>
-            <p data-i18n="faq_a3">Conch is not on the App Store yet. Download Conch-unsigned.ipa from GitHub Releases and sign it locally with SideStore or AltStore using a free Apple ID.</p>
+            <p data-i18n="faq_a3">No. Conch runs userspace Tailscale inside the app process, leaving your system VPN slot completely free for corporate or personal profiles.</p>
           </details>
 
           <details class="faq-item">
             <summary>
-              <span data-i18n="faq_q4">What happens when my phone switches networks or loses signal?</span>
+              <span data-i18n="faq_q4">Why is the iOS app shipped as an unsigned IPA and how do I install it?</span>
               <span class="faq-plus" aria-hidden="true"></span>
             </summary>
-            <p data-i18n="faq_a4">Conch ships a custom Mosh implementation, automatic tmux attachment, half dead SSH channel watchdogs, and byte offset resume so active sessions recover cleanly.</p>
+            <p data-i18n="faq_a4">Conch is not on the App Store yet. Download Conch-unsigned.ipa from GitHub Releases and sign it locally with SideStore or AltStore using a free Apple ID, or build with Xcode 26.</p>
           </details>
 
           <details class="faq-item">
             <summary>
-              <span data-i18n="faq_q5">How do approvals stay in sync between iPhone and desktop?</span>
+              <span data-i18n="faq_q5">What happens when my iPhone switches between WiFi and cellular?</span>
               <span class="faq-plus" aria-hidden="true"></span>
             </summary>
-            <p data-i18n="faq_a5">Both clients read and write the same remote session stream and byte offset FIFO envelope. Resolving a prompt on one device clears the matching card on the other automatically.</p>
+            <p data-i18n="faq_a5">Conch ships a custom Mosh implementation, automatic tmux attachment, half dead SSH channel watchdogs, gzip history transfer, and byte offset resume so sessions recover cleanly.</p>
           </details>
 
           <details class="faq-item">
             <summary>
-              <span data-i18n="faq_q6">What license does Conch use and does it collect telemetry?</span>
+              <span data-i18n="faq_q6">What license does Conch use and does it send telemetry?</span>
               <span class="faq-plus" aria-hidden="true"></span>
             </summary>
             <p data-i18n="faq_a6">Conch is open source under GPL 3.0. There is no telemetry, no relay server, and no external account. All screenshots come from local offline demo modes.</p>
@@ -459,9 +483,9 @@ cargo build --release</code></pre>
     <!-- Final CTA -->
     <section class="section final-cta reveal">
       <div class="container final-cta-inner">
-        <h2 class="final-title" data-i18n-html="final_title">Free, open source,<br>and yours to inspect.</h2>
-        <p class="final-sub" data-i18n="final_sub">No account, no telemetry, no relay server. Download the latest release or compile desktop in one command.</p>
-        <a class="btn-primary" href="#download" data-i18n="cta_primary">Download Conch v0.2.0</a>
+        <h2 class="final-title" data-i18n-html="final_title">Your whole stack,<br>always in your pocket.</h2>
+        <p class="final-sub" data-i18n="final_sub">Free and open source under GPL 3.0. No account, no telemetry, no relay server.</p>
+        <a class="btn-primary" href="#download" data-i18n="cta_primary">Download Conch for iOS</a>
       </div>
     </section>
   </main>

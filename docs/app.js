@@ -1,193 +1,232 @@
 (() => {
   const I18N = {
     en: {
-      page_title: "Conch — Drive every coding agent over plain SSH",
+      page_title: "Conch — Your pocket command center for every coding agent",
       skip_link: "Skip to main content",
-      nav_film: "Film",
-      nav_interface: "Interface",
-      nav_how: "How it works",
+      nav_iphone: "iPhone",
+      nav_capabilities: "Capabilities",
+      nav_companion: "Companion",
       nav_faq: "FAQ",
       nav_download: "Download",
       mobile_lang_label: "Switch to 中文",
       proof_repo: "GitHub repository",
-      hero_pill: "GPL 3.0 · 7 native targets · No relay",
-      hero_title: "Drive every coding agent<br>over plain SSH.",
+      hero_pill: "iOS · SSH/Mosh · Tailscale · GPL 3.0",
+      hero_title: "Your pocket command center<br>for every coding agent.",
       hero_sub:
-        "Native apps for iPhone, macOS, Linux, and Windows that connect straight to your own machines for Claude Code, Codex, and ACP sessions. Nothing installed on remote servers.",
-      cta_primary: "Download Conch v0.2.0",
+        "Drive Claude Code, Codex, and ACP directly from iPhone with Lock Screen Live Activities, built in userspace Tailscale, native terminal, VNC viewer, Linux monitor, inline PDF and 3D previews, and a BYOK MCP assistant. Pair the lightweight desktop companion only when you want a bigger screen.",
+      cta_primary: "Download Conch for iOS",
       hero_proof_note: "Free and open source · GitHub repository",
       film_caption: "Conch v0.2.0 launch film · 1080p60 · 32 seconds",
-      cmp_eyebrow: "Why Conch exists",
-      cmp_title: "Skip the relay layer entirely.",
-      cmp_old_label: "The usual remote setup",
-      cmp_old_1: "Sessions route through vendor relay servers and require subscription logins.",
-      cmp_old_2: "Switching from WiFi to cellular drops half dead SSH channels and loses output.",
-      cmp_old_3: "Tool approvals stay trapped inside a desktop terminal while you are away.",
-      cmp_old_4: "Desktop wrappers ship Electron runtimes consuming hundreds of megabytes of RAM.",
-      cmp_new_label: "How Conch handles it",
-      cmp_new_1: "Direct SSH and built in userspace Tailscale drive any CLI, API key, or endpoint.",
-      cmp_new_2: "Custom Mosh, automatic tmux, and byte offset resume recover cleanly after drops.",
-      cmp_new_3: "Approve tools on Lock Screen or Dynamic Island and watch desktop cards clear live.",
-      cmp_new_4: "Pure SwiftUI on Apple and Rust + Rune GPU binaries on desktop with zero Electron.",
+      mob_eyebrow: "Primary client · iPhone and iPad",
+      mob_title: "Built for one thumb, not a shrunk terminal.",
+      mob_sub: "Captured from the built in offline demo mode with synthetic hosts and zero real credentials.",
+      ios_chat_title: "Chat, diffs, and mid turn steer",
+      ios_chat_desc: "Inspect syntax highlighted diffs, git worktrees, per turn billing usage, and steer agents mid run.",
+      ios_approval_title: "Inline tool approval",
+      ios_approval_desc: "Allow once, allow for the conversation, or deny with Lock Screen and Dynamic Island status updates.",
+      ios_plan_title: "Plan review and questions",
+      ios_plan_desc: "Review architecture plans and answer AskUserQuestion prompts away from your desk.",
+      ios_agents_title: "Multi host agent inbox",
+      ios_agents_desc: "Switch across claude, codex, and ACP sessions on multiple SSH and Tailscale machines instantly.",
+      cap_eyebrow: "Mobile capabilities",
+      cap_title: "A full engineering workstation in SwiftUI.",
+      cap_sub: "Every feature below runs natively on iPhone and iPad with zero relay server and nothing installed on remote hosts.",
+      cap_1_title: "Coding agents and rich previews",
+      cap_1_desc:
+        "Drive claude, codex, ACP, and shell with slash commands, /model, @ file completion, and mid turn steer. Preview PDF, Word, PPT, and Excel via QuickLook plus inline 3D GLB, audio, and HTML cards.",
+      cap_2_title: "Lock Screen and Dynamic Island",
+      cap_2_desc:
+        "Live Activities track the active step and elapsed timer right on your Lock Screen and Dynamic Island. Home Screen widgets keep live host status visible at a glance.",
+      cap_3_title: "Custom Mosh and userspace Tailscale",
+      cap_3_desc:
+        "Self written Mosh, automatic tmux, byte offset resume, half dead SSH watchdogs, and gzip history transfer. Built in userspace Tailscale leaves your system VPN slot free, paired with SSH port forwarding.",
+      cap_4_title: "Terminal, VNC, and server monitor",
+      cap_4_desc:
+        "SwiftTerm native scrolling terminal, built in RFB/VNC remote desktop, zero install Linux /proc monitor for CPU, memory, disk, network, and top processes, plus an in app browser.",
+      cap_5_title: "BYOK assistant and MCP hub",
+      cap_5_desc:
+        "Built in multi profile assistant supporting custom LLM keys, MCP server hub, web search and fetch, browser automation, file tools, and one tap handoff to remote coding agents.",
+      cap_6_title: "Encrypted sharing and three languages",
+      cap_6_desc:
+        "End to end encrypted device to device sharing of server profiles and settings. Localized in Simplified Chinese, English, and Traditional Chinese, with an offline demo mode built in.",
       tagline_statement:
-        "Your code stays on your machines. Your agents answer on your phone. Approve once and every screen clears together.",
-      ben_eyebrow: "Capabilities and interface",
-      ben_title: "One protocol from desktop to pocket.",
-      ben_sub: "Screenshots are captured from the offline demo modes with synthetic hosts and zero real credentials.",
-      ben_1_title: "Remote daemons required",
-      ben_1_desc: "Connect straight to servers that only have ssh and your coding CLIs on PATH.",
-      ben_2_title: "Native release targets",
-      ben_2_desc: "iOS, macOS SwiftUI, macOS arm64 and x86_64 desktop, Linux x86_64 and arm64, and Windows x86_64.",
-      ben_3_title: "Passing desktop tests",
-      ben_3_desc: "Verified Rust + Rune workspace with live font scaling, Ctrl+K search, and instant EN/中文 UI switching.",
-      ben_4_title: "Headless orchestration",
-      ben_4_desc: "Run conch-rune as a systemd user service so iPhone can launch worktree tasks and join discussion rooms anytime.",
+        "Leave your laptop in the bag. Approve tools on Lock Screen, inspect diffs in transit, and keep every server one tap away.",
+      comp_eyebrow: "Optional desktop companion",
+      comp_title: "Need a big screen? Add the lightweight companion.",
+      comp_sub:
+        "Conch on iPhone works completely standalone. When you want a multi host desktop view or 24/7 headless orchestration, add conch-rune on Linux, macOS, or Windows. Zero Electron, same SSH approval stream.",
       tab_hub: "Fleet hub",
       tab_chat: "Approval workspace",
       tab_room: "Agent room",
-      cap_hub: "Track active, awaiting approval, and recent sessions across Linux, macOS, and edge nodes in one inbox.",
+      cap_hub: "Track active and awaiting approval sessions across Linux, macOS, and edge nodes alongside your iPhone.",
       cap_chat: "Inline tool approval cards, plan confirmation, highlighted diffs, and instant cross device sync.",
       cap_room: "Multi agent discussion rooms with @mention routing, delta context delivery, and handoff.",
-      mob_title: "Native iOS client",
-      mob_sub: "Review diffs, approve tool calls, confirm plans, and jump across hosts with one thumb.",
-      ios_chat: "Chat and diff",
-      ios_approval: "Tool approval",
-      ios_plan: "Plan review",
-      ios_agents: "Agents and hosts",
       how_eyebrow: "How it works",
-      how_title: "Three steps to multi host control.",
-      step_1_title: "Point at your SSH hosts",
+      how_title: "Three steps starting from your phone.",
+      step_1_title: "Install Conch on iPhone",
       step_1_desc:
-        "Desktop reads your existing ~/.ssh/config automatically. On iOS, connect over plain SSH or enable the built in userspace Tailscale node without taking the system VPN slot.",
-      step_2_title: "Drive and approve from any screen",
+        "Download Conch-unsigned.ipa and sideload with SideStore or AltStore using a free Apple ID, or build directly with Xcode 26.",
+      step_2_title: "Connect via SSH or built in Tailscale",
       step_2_desc:
-        "Launch claude, codex, or ACP sessions attached to tmux. Both desktop and iPhone share the remote byte offset FIFO stream so resolving one card clears every connected device.",
-      step_3_title: "Leave orchestration running headless",
+        "Add your existing host credentials or enable userspace Tailscale inside the app. Zero extra daemons or monitoring agents required on remote servers.",
+      step_3_title: "Code, monitor, and approve anywhere",
       step_3_desc:
-        "Run conch-rune in headless mode with the included systemd user template. Dispatch isolated git worktree tasks and steer @mention agent rooms straight from your phone.",
+        "Run agents, terminal, VNC, and /proc server checks straight from iPhone. Add conch-rune in headless mode only when you want cross host orchestration rooms.",
       dl_eyebrow: "Download v0.2.0",
-      dl_title: "Install binaries or build from source.",
-      dl_apple_title: "iOS and macOS",
-      dl_apple_desc: "Sideload the unsigned IPA through SideStore or AltStore with a free Apple ID, or grab the native macOS arm64 bundle.",
+      dl_title: "Start on iPhone. Expand whenever you like.",
+      dl_apple_title: "iPhone and iPad",
+      dl_badge_primary: "Primary",
+      dl_apple_desc:
+        "Standalone SwiftUI app with SSH, Mosh, Tailscale, terminal, VNC, server monitor, and AI agent console. Also includes the native macOS arm64 bundle.",
       dl_btn_releases: "Open GitHub Releases",
-      dl_desk_title: "Desktop binaries",
-      dl_desk_desc: "Single GPU native executable for Linux, macOS, and Windows. Launch the offline demo with zero SSH configuration.",
-      dl_src_title: "Source and headless",
-      dl_src_desc: "Compile locally or run headless with the systemd user template in desktop/systemd for continuous mobile control.",
+      dl_desk_title: "Desktop companion",
+      dl_badge_optional: "Optional",
+      dl_desk_desc:
+        "Lightweight Rust + Rune GPU binary for Linux, macOS, and Windows when you want a big screen inbox next to your phone.",
+      dl_src_title: "Headless daemon",
+      dl_src_desc:
+        "Run conch-rune as a systemd user service so iPhone can launch cross host git worktree tasks and participate in agent rooms 24/7.",
       copy: "Copy",
       copied: "Copied",
       copied_sr: "Command copied to clipboard.",
       faq_eyebrow: "FAQ",
       faq_title: "Common questions before you install.",
-      faq_q1: "Do I need to install a daemon or agent on my remote servers?",
-      faq_a1: "No. Conch uses standard SSH and expects only your existing CLI tools such as claude, codex, or tmux on PATH. Nothing extra runs on remote hosts.",
-      faq_q2: "Does Conch require a vendor subscription or third party account?",
-      faq_a2: "No. Because Conch drives local and remote CLIs directly over your own SSH connection, vendor subscriptions, API keys, and compatible custom endpoints all work identically.",
-      faq_q3: "Why is the iOS app shipped as an unsigned IPA?",
-      faq_a3: "Conch is not on the App Store yet. Download Conch-unsigned.ipa from GitHub Releases and sign it locally with SideStore or AltStore using a free Apple ID.",
-      faq_q4: "What happens when my phone switches networks or loses signal?",
-      faq_a4: "Conch ships a custom Mosh implementation, automatic tmux attachment, half dead SSH channel watchdogs, and byte offset resume so active sessions recover cleanly.",
-      faq_q5: "How do approvals stay in sync between iPhone and desktop?",
-      faq_a5: "Both clients read and write the same remote session stream and byte offset FIFO envelope. Resolving a prompt on one device clears the matching card on the other automatically.",
-      faq_q6: "What license does Conch use and does it collect telemetry?",
-      faq_a6: "Conch is open source under GPL 3.0. There is no telemetry, no relay server, and no external account. All screenshots come from local offline demo modes.",
-      final_title: "Free, open source,<br>and yours to inspect.",
-      final_sub: "No account, no telemetry, no relay server. Download the latest release or compile desktop in one command.",
+      faq_q1: "Can I use Conch on iPhone alone without installing the desktop app?",
+      faq_a1:
+        "Yes. The iOS app is completely standalone with built in SSH, Mosh, userspace Tailscale, SwiftTerm terminal, VNC viewer, Linux monitor, BYOK assistant, and coding agent console. The desktop binary is strictly an optional companion.",
+      faq_q2: "Do I need to install any daemon or monitoring plugin on remote servers?",
+      faq_a2:
+        "No. Conch connects over standard SSH, reads Linux metrics directly from /proc, and runs your existing claude, codex, ACP, or tmux tools already on PATH.",
+      faq_q3: "Does the built in Tailscale node occupy my iPhone VPN slot?",
+      faq_a3:
+        "No. Conch runs userspace Tailscale inside the app process, leaving your system VPN slot completely free for corporate or personal profiles.",
+      faq_q4: "Why is the iOS app shipped as an unsigned IPA and how do I install it?",
+      faq_a4:
+        "Conch is not on the App Store yet. Download Conch-unsigned.ipa from GitHub Releases and sign it locally with SideStore or AltStore using a free Apple ID, or build with Xcode 26.",
+      faq_q5: "What happens when my iPhone switches between WiFi and cellular?",
+      faq_a5:
+        "Conch ships a custom Mosh implementation, automatic tmux attachment, half dead SSH channel watchdogs, gzip history transfer, and byte offset resume so sessions recover cleanly.",
+      faq_q6: "What license does Conch use and does it send telemetry?",
+      faq_a6:
+        "Conch is open source under GPL 3.0. There is no telemetry, no relay server, and no external account. All screenshots come from local offline demo modes.",
+      final_title: "Your whole stack,<br>always in your pocket.",
+      final_sub: "Free and open source under GPL 3.0. No account, no telemetry, no relay server.",
       ft_releases: "Releases",
       ft_contrib: "Contributing",
       ft_security: "Security",
       ft_conduct: "Code of Conduct",
     },
     zh: {
-      page_title: "Conch — 纯 SSH 驾驶你的全部编程代理",
+      page_title: "Conch — 装进口袋的 AI 编程与运维全能台",
       skip_link: "跳至主要内容",
-      nav_film: "宣传片",
-      nav_interface: "界面展厅",
-      nav_how: "工作原理",
+      nav_iphone: "手机端",
+      nav_capabilities: "核心功能",
+      nav_companion: "桌面伴侣",
       nav_faq: "常见问题",
       nav_download: "下载",
       mobile_lang_label: "Switch to English",
       proof_repo: "GitHub 仓库",
-      hero_pill: "GPL 3.0 · 7 平台原生 · 零中继",
-      hero_title: "纯 SSH 驾驶你的<br>全部编程代理。",
+      hero_pill: "iOS · SSH/Mosh · Tailscale · GPL 3.0",
+      hero_title: "装进口袋的<br>AI 编程与运维全能台。",
       hero_sub:
-        "覆盖 iPhone、macOS、Linux 与 Windows 的原生客户端，端到端直连你自己的机器运行 Claude Code、Codex 与 ACP 会话。远端服务器零安装。",
-      cta_primary: "下载 Conch v0.2.0",
+        "用 iPhone 直连驾驶 Claude Code、Codex 与 ACP，自带锁屏灵动岛实时进度、内置用户态 Tailscale、原生终端、VNC 远程桌面、Linux 实时监控、内联文档与 3D 预览，以及 BYOK MCP 助手。回到工位时，按需搭配轻量桌面伴侣即可。",
+      cta_primary: "下载 iOS 版 Conch",
       hero_proof_note: "免费开源 · 查看 GitHub 仓库",
       film_caption: "Conch v0.2.0 发布宣传片 · 1080p60 · 32 秒",
-      cmp_eyebrow: "为什么做 Conch",
-      cmp_title: "彻底省掉中继这一层。",
-      cmp_old_label: "常见远程方案",
-      cmp_old_1: "会话经过厂商中继服务器，强制登录订阅账号。",
-      cmp_old_2: "WiFi 切换蜂窝网络容易出现半死 SSH 连接并丢失输出。",
-      cmp_old_3: "工具审批卡在电脑终端里，离开座位就无法继续推进。",
-      cmp_old_4: "套壳桌面端携带完整 Electron 运行时，动辄占用数百 MB 内存。",
-      cmp_new_label: "Conch 的做法",
-      cmp_new_1: "标准 SSH 与内置用户态 Tailscale 直连，订阅、API Key 或自定义接口通用。",
-      cmp_new_2: "自研 Mosh、自动 tmux 与字节偏移续传，断网重连完整接回。",
-      cmp_new_3: "锁屏与灵动岛直接点选放行，桌面端卡片瞬时同步消退。",
-      cmp_new_4: "Apple 端纯 SwiftUI，桌面端 Rust + Rune 原生 GPU 单文件，零 Electron。",
+      mob_eyebrow: "主力客户端 · iPhone 与 iPad",
+      mob_title: "为单手掌控而生，而不是把终端缩小。",
+      mob_sub: "全部截图取自内置离线演示模式，使用虚构主机与项目数据，不含任何真实凭证。",
+      ios_chat_title: "对话、Diff 与随时插话",
+      ios_chat_desc: "审阅高亮 Diff、Git Worktree 面板、逐轮计费统计，运行中随时插话纠偏。",
+      ios_approval_title: "内联工具审批",
+      ios_approval_desc: "一键允许一次、本会话放行或拒绝，锁屏与灵动岛状态同步更新。",
+      ios_plan_title: "计划确认与提问卡片",
+      ios_plan_desc: "审阅架构方案并回答 AskUserQuestion，离开电脑照常推进任务。",
+      ios_agents_title: "多机代理收件箱",
+      ios_agents_desc: "在多台 SSH 与 Tailscale 主机间瞬切 claude、codex 与 ACP 会话。",
+      cap_eyebrow: "手机端硬核能力",
+      cap_title: "装在 SwiftUI 里的完整工程工作站。",
+      cap_sub: "以下全部功能原生运行在 iPhone 与 iPad 上，零中继服务器，远端主机什么都不用装。",
+      cap_1_title: "编程代理与富媒体预览",
+      cap_1_desc:
+        "驱动 claude、codex、ACP 与 Shell，支持斜杠命令、/model、@ 文件补全与随时插话；内置 PDF、Word、PPT、Excel（QuickLook）以及 3D GLB、音频和 HTML 内联卡片。",
+      cap_2_title: "锁屏与灵动岛实时活动",
+      cap_2_desc:
+        "Live Activities 在锁屏与灵动岛实时展示当前执行步骤与耗时，主屏幕小组件随时盯住每台服务器的状态。",
+      cap_3_title: "自研 Mosh 与用户态 Tailscale",
+      cap_3_desc:
+        "自研 Mosh、自动 tmux、断线字节偏移续读、半死 SSH 看门狗与历史 gzip 传输；内置用户态 Tailscale 不占系统 VPN 槽位，自带 SSH 端口转发隧道。",
+      cap_4_title: "原生终端、VNC 与服务器监控",
+      cap_4_desc:
+        "SwiftTerm 原生滚动终端、内置 RFB/VNC 远程桌面、无需远端安装的 /proc 实时 Linux 监控（CPU、内存、磁盘、网络与 Top 进程）以及应用内浏览器。",
+      cap_5_title: "BYOK AI 助手与 MCP 中心",
+      cap_5_desc:
+        "内置多配置自带 Key 的 AI 助手、MCP Server 中心、网页搜索与抓取、浏览器自动化、文件工具，以及一键交接给远端编程代理。",
+      cap_6_title: "端到端加密分享与三语本地化",
+      cap_6_desc:
+        "设备间端到端加密同步服务器与配置；原生支持简体中文、英文与繁体中文，并内置离线演示模式随时体验。",
       tagline_statement:
-        "代码留在你自己的机器。代理进度实时直达手机。一端点击放行，所有屏幕瞬时同步消退。",
-      ben_eyebrow: "核心能力与界面",
-      ben_title: "桌面与口袋共用同一套协议。",
-      ben_sub: "全部截图取自内置离线演示模式，使用虚构主机与项目数据，不含任何真实凭证。",
-      ben_1_title: "远端零常驻服务",
-      ben_1_desc: "只要远端机器有 ssh 和你的编程 CLI，立即可连，不额外安装任何组件。",
-      ben_2_title: "个原生发布目标",
-      ben_2_desc: "涵盖 iOS、macOS SwiftUI、macOS 双架构桌面端、Linux 双架构以及 Windows x86_64。",
-      ben_3_title: "项桌面测试通过",
-      ben_3_desc: "Rust + Rune 工作区支持实时字号缩放、Ctrl+K 检索与 EN/中文 即时切换。",
-      ben_4_title: "全天候无头编排",
-      ben_4_desc: "以 systemd 用户服务常驻运行，iPhone 随时发起 worktree 任务或加入多代理讨论室。",
+        "把电脑留在包里。锁屏直接放行工具调用，通勤路上审阅 Diff，让每台服务器触手可及。",
+      comp_eyebrow: "可选桌面伴侣",
+      comp_title: "回到工位？按需搭配轻量桌面伴侣。",
+      comp_sub:
+        "iPhone 版完全独立可用。当你需要大屏多机总览或 24/7 后台跨机编排时，可搭配零 Electron 的 Rust + Rune 伴侣 conch-rune（Linux、macOS、Windows），与手机共享同一套 SSH 审批流。",
       tab_hub: "多机总览",
       tab_chat: "审批工作区",
       tab_room: "讨论室",
-      cap_hub: "在单一收件箱中追踪 Linux、macOS 与边缘节点上的运行中、待审批与近期任务。",
-      cap_chat: "内联工具审批卡片、计划确认、高亮 Diff 审阅以及跨端瞬时同步。",
+      cap_hub: "配合手机，在桌面大屏实时追踪 Linux、macOS 与边缘节点上的运行中与待审批任务。",
+      cap_chat: "内联工具审批卡片、计划确认、高亮 Diff 审阅以及与手机端的瞬时同步。",
       cap_room: "支持 @mention 路由、增量上下文投递与可执行交接的多代理讨论室。",
-      mob_title: "原生 iOS 客户端",
-      mob_sub: "单手审阅 Diff、批准工具调用、确认计划并在多台主机间自由切换。",
-      ios_chat: "对话与 Diff",
-      ios_approval: "工具审批",
-      ios_plan: "计划确认",
-      ios_agents: "代理与主机",
       how_eyebrow: "工作原理",
-      how_title: "三步接入多主机控制。",
-      step_1_title: "指向现有 SSH 主机",
-      step_1_desc: "桌面端自动读取 ~/.ssh/config；iOS 端可直连 SSH 或启用内置用户态 Tailscale 节点，不占用系统 VPN 位。",
-      step_2_title: "在任意屏幕驱动与审批",
-      step_2_desc: "以 tmux 托管 claude、codex 或 ACP 会话，桌面与手机共享字节偏移 FIFO 流，一端处理后所有设备自动清除。",
-      step_3_title: "保持无头编排常驻后台",
-      step_3_desc: "使用随附的 systemd 用户模板运行 conch-rune 无头模式，随时从手机派发隔离 git worktree 任务并指挥讨论室。",
+      how_title: "三步从你的手机开始。",
+      step_1_title: "在 iPhone 安装 Conch",
+      step_1_desc:
+        "下载 Conch-unsigned.ipa 并用免费 Apple ID 通过 SideStore 或 AltStore 自签安装，或使用 Xcode 26 源码编译。",
+      step_2_title: "直连 SSH 或启用内置 Tailscale",
+      step_2_desc:
+        "填入现有主机信息，或直接在应用内启用用户态 Tailscale 组网。远端服务器无需安装任何额外守护进程或监控插件。",
+      step_3_title: "随时随地编程、监控与审批",
+      step_3_desc:
+        "手机直接搞定编程代理、终端、VNC 与 /proc 监控；仅在需要跨机编排讨论室时，再加配 conch-rune 无头模式。",
       dl_eyebrow: "下载 v0.2.0",
-      dl_title: "直接安装二进制，或源码一行编译。",
-      dl_apple_title: "iOS 与 macOS",
-      dl_apple_desc: "使用免费 Apple ID 通过 SideStore 或 AltStore 自签安装无签名 IPA，或下载原生 macOS arm64 应用包。",
+      dl_title: "从 iPhone 出发，按需扩展到大屏。",
+      dl_apple_title: "iPhone 与 iPad",
+      dl_badge_primary: "主力端",
+      dl_apple_desc:
+        "完全独立的 SwiftUI 客户端，内置 SSH、Mosh、Tailscale、终端、VNC、服务器监控与 AI 代理控制台，同时提供原生 macOS arm64 包。",
       dl_btn_releases: "打开 GitHub Releases",
-      dl_desk_title: "桌面端预编译包",
-      dl_desk_desc: "Linux、macOS 与 Windows 单文件原生 GPU 可执行程序，零 SSH 配置即可体验离线演示模式。",
-      dl_src_title: "源码编译与无头服务",
-      dl_src_desc: "本地编译或搭配 desktop/systemd 模板以用户守护进程运行，保持手机端随时可控。",
+      dl_desk_title: "桌面伴侣",
+      dl_badge_optional: "可选",
+      dl_desk_desc:
+        "轻量 Rust + Rune 原生 GPU 单文件（Linux、macOS、Windows），仅在你想给手机配个大屏副手时下载。",
+      dl_src_title: "无头守护进程",
+      dl_src_desc:
+        "以 systemd 用户服务常驻运行，让 iPhone 随时发起跨机 git worktree 编排并参与多代理讨论室。",
       copy: "复制",
       copied: "已复制",
       copied_sr: "命令已复制到剪贴板。",
       faq_eyebrow: "常见问题",
       faq_title: "安装前最关心的六个问题。",
-      faq_q1: "需要在远端服务器安装守护进程或代理吗？",
-      faq_a1: "不需要。Conch 只使用标准 SSH，远端仅需 PATH 中已有的 claude、codex 或 tmux 等 CLI，不运行任何额外组件。",
-      faq_q2: "必须使用官方订阅或第三方账号吗？",
-      faq_a2: "不需要。Conch 通过你自己的 SSH 直连驱动 CLI，因此官方订阅、API Key 以及兼容第三方端点都可以正常使用。",
-      faq_q3: "为什么 iOS 版提供的是无签名 IPA？",
-      faq_a3: "Conch 目前尚未上架 App Store。从 GitHub Releases 下载 Conch-unsigned.ipa 后，可用免费 Apple ID 通过 SideStore 或 AltStore 自签安装。",
-      faq_q4: "手机切换网络或断线后会丢会话吗？",
-      faq_a4: "Conch 内置自研 Mosh、自动 tmux 挂载、半死 SSH 通道看门狗与字节偏移断点续读，重连后可平滑恢复。",
-      faq_q5: "iPhone 与桌面端的审批如何保持同步？",
-      faq_a5: "两端读写同一条远端会话流与字节偏移 FIFO 信封，任一端完成审批后，另一端对应的卡片会自动消退。",
+      faq_q1: "可以只用 iPhone 版、完全不装电脑端吗？",
+      faq_a1:
+        "完全可以。iOS 版独立内置 SSH、Mosh、用户态 Tailscale、SwiftTerm 终端、VNC 远程桌面、Linux 监控、BYOK 助手与 AI 代理控制台，电脑端纯属可选伴侣。",
+      faq_q2: "远端服务器需要安装守护进程或监控插件吗？",
+      faq_a2:
+        "不需要。Conch 只走标准 SSH，直接读取 /proc 展示 Linux 实时指标，并驱动远端 PATH 中已有的 claude、codex、ACP 与 tmux。",
+      faq_q3: "内置 Tailscale 会占用手机现有的 VPN 槽位吗？",
+      faq_a3:
+        "不会。Conch 在应用进程内运行用户态 Tailscale，完全不占用 iOS 系统 VPN 槽位，不影响你原有的公司或个人 VPN。",
+      faq_q4: "为什么 iOS 版是无签名 IPA，怎么安装？",
+      faq_a4:
+        "Conch 尚未上架 App Store。从 GitHub Releases 下载 Conch-unsigned.ipa 后，可用免费 Apple ID 通过 SideStore 或 AltStore 本地自签安装，或用 Xcode 26 编译。",
+      faq_q5: "手机在 WiFi 与蜂窝网络间切换会丢会话吗？",
+      faq_a5:
+        "Conch 内置自研 Mosh、自动 tmux 挂载、半死 SSH 通道看门狗、历史 gzip 传输与字节偏移断点续读，断网重连平滑接回。",
       faq_q6: "采用什么开源协议，会收集遥测数据吗？",
-      faq_a6: "Conch 采用 GPL 3.0 协议开源，无遥测、无中继服务器、无外部账号。所有演示截图均来自本地离线演示模式。",
-      final_title: "免费开源，<br>代码完全透明可审。",
-      final_sub: "无需账号，无遥测，无中继服务器。下载最新版本，或用一条命令自行编译桌面端。",
+      faq_a6:
+        "Conch 采用 GPL 3.0 协议开源，无遥测、无中继服务器、无外部账号。所有演示截图均来自本地离线演示模式。",
+      final_title: "你的整套工程环境，<br>随时装在口袋里。",
+      final_sub: "GPL 3.0 免费开源。无需账号，无遥测，无中继服务器。",
       ft_releases: "版本发布",
       ft_contrib: "参与贡献",
       ft_security: "安全策略",
@@ -226,7 +265,6 @@
     return (navigator.language || "").toLowerCase().startsWith("zh") ? "zh" : "en";
   }
 
-  // Split tagline text into word/phrase spans for B11 progressive reveal
   function renderTagline(lang) {
     const el = document.getElementById("tagline-reveal");
     if (!el) return;
@@ -258,7 +296,6 @@
     if (!section) return;
     const rect = section.getBoundingClientRect();
     const vh = window.innerHeight || 900;
-    // Start lighting when section enters bottom 82% of viewport, finish around top 28%
     const start = vh * 0.82;
     const end = vh * 0.28 - rect.height * 0.35;
     const raw = (start - rect.top) / (start - end);
@@ -270,7 +307,6 @@
     });
   }
 
-  // Single rAF-throttled scroll listener for tagline reveal (B11)
   let rafPending = false;
   function onScroll() {
     if (rafPending) return;
@@ -289,7 +325,7 @@
     const dict = I18N[currentLang];
     if (img) {
       img.src = DESKTOP_SHOTS[currentLang][currentTab];
-      img.alt = `Conch desktop ${dict[`tab_${currentTab}`]}`;
+      img.alt = `Conch desktop companion ${dict[`tab_${currentTab}`]}`;
     }
     if (cap) {
       cap.textContent = dict[`cap_${currentTab}`];
@@ -327,7 +363,6 @@
     renderTagline(lang);
   }
 
-  // Language toggles
   const langToggle = document.getElementById("lang-toggle");
   if (langToggle) {
     langToggle.addEventListener("click", () => {
@@ -343,7 +378,6 @@
     });
   }
 
-  // Mobile full height drawer (B7)
   const menuBtn = document.getElementById("menu-toggle");
   const drawer = document.getElementById("mobile-drawer");
 
@@ -385,7 +419,6 @@
     });
   }
 
-  // Desktop tabs
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       const tab = btn.getAttribute("data-tab");
@@ -400,7 +433,6 @@
     });
   });
 
-  // Copy buttons with calm specific confirmation (B8)
   const copyStatus = document.getElementById("copy-status");
   document.querySelectorAll(".copy-btn").forEach((btn) => {
     btn.addEventListener("click", async () => {
@@ -428,7 +460,6 @@
     });
   });
 
-  // Single shot IntersectionObserver section reveals (B7)
   const reveals = document.querySelectorAll(".reveal");
   if (reducedMotion || !("IntersectionObserver" in window)) {
     reveals.forEach((el) => el.classList.add("in-view"));
@@ -442,12 +473,11 @@
           }
         });
       },
-      { threshold: 0.12 }
+      { threshold: 0.1 }
     );
     reveals.forEach((el) => revObs.observe(el));
   }
 
-  // Active nav indicator (B9)
   const navLinks = Array.from(document.querySelectorAll(".nav-links a[data-nav]"));
   const sections = navLinks
     .map((a) => document.getElementById(a.getAttribute("data-nav")))

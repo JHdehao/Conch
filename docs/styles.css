@@ -617,60 +617,61 @@ em, i {
   text-wrap: pretty;
 }
 
-/* Problem -> Solution */
-.compare-grid {
+/* 6-card mobile capabilities matrix */
+.cap-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--s-300);
 }
 
-.compare-card {
+.cap-card {
+  display: flex;
+  flex-direction: column;
   padding: var(--s-400);
   border-radius: 16px;
   border: 1px solid var(--border);
-}
-
-.compare-muted {
   background: var(--surface);
+  transition: border-color 300ms var(--ease-out), background-color 300ms var(--ease-out);
 }
 
-.compare-active {
-  background: var(--surface-raised);
+.cap-card:hover {
   border-color: var(--border-strong);
+  background: var(--surface-raised);
 }
 
-.compare-label {
-  margin: 0 0 var(--s-300);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 16px;
-  font-weight: 500;
-  letter-spacing: 0.04em;
-  color: var(--text-muted);
-}
-
-.compare-active .compare-label {
+.cap-icon {
+  width: 36px;
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
   color: var(--text);
+  margin-bottom: var(--s-200);
 }
 
-.compare-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: var(--s-200);
-}
-
-.compare-list li {
-  font-size: 16px;
+.cap-card h3 {
+  margin: 0 0 var(--s-100);
+  font-size: 18px;
   line-height: 24px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.cap-card p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 20px;
   color: var(--text-secondary);
   text-wrap: pretty;
 }
 
-.compare-active .compare-list li {
-  color: var(--text);
+/* Optional desktop companion block (intentionally secondary) */
+.companion-block {
+  max-width: 960px;
+  margin: 0 auto;
 }
 
 /* B11 Mandatory Tagline Reveal Section */
@@ -699,55 +700,7 @@ em, i {
   color: #ffffff;
 }
 
-/* Benefits grid */
-.benefits-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: var(--s-200);
-  margin-bottom: var(--s-800);
-}
-
-.benefit-card {
-  display: flex;
-  flex-direction: column;
-  padding: var(--s-300);
-  border-radius: 16px;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  transition: border-color 300ms var(--ease-out), background-color 300ms var(--ease-out);
-}
-
-.benefit-card:hover {
-  border-color: var(--border-strong);
-  background: var(--surface-raised);
-}
-
-.benefit-metric {
-  font-family: var(--font-mono);
-  font-size: 36px;
-  line-height: 40px;
-  font-weight: 500;
-  letter-spacing: -0.03em;
-  color: var(--text);
-  margin-bottom: var(--s-200);
-}
-
-.benefit-card h3 {
-  margin: 0 0 var(--s-75);
-  font-size: 16px;
-  line-height: 24px;
-  font-weight: 600;
-}
-
-.benefit-card p {
-  margin: 0;
-  font-size: 14px;
-  line-height: 20px;
-  color: var(--text-secondary);
-  text-wrap: pretty;
-}
-
-/* Desktop interactive showcase */
+/* Desktop interactive showcase (supporting companion) */
 .showcase-block {
   margin-bottom: var(--s-800);
 }
@@ -845,7 +798,7 @@ em, i {
 
 .phone-card {
   margin: 0;
-  text-align: center;
+  text-align: left;
 }
 
 /* Nested radius: outer 24px - padding 8px = inner 16px */
@@ -862,11 +815,20 @@ em, i {
   border-radius: 16px;
 }
 
-.phone-card figcaption {
-  margin-top: var(--s-100);
+.phone-title {
+  margin-top: var(--s-200);
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.phone-desc {
+  margin: var(--s-50) 0 0;
   font-size: 14px;
   line-height: 20px;
   color: var(--text-secondary);
+  text-wrap: pretty;
 }
 
 /* How it works */
@@ -923,6 +885,18 @@ em, i {
   border-radius: 16px;
   border: 1px solid var(--border);
   background: var(--surface);
+}
+
+.dl-card-primary {
+  border-color: var(--border-strong);
+  background: var(--surface-raised);
+}
+
+.dl-badge-primary {
+  background: #ffffff;
+  border-color: #ffffff;
+  color: #000000;
+  font-weight: 600;
 }
 
 .dl-head {
@@ -1238,7 +1212,7 @@ em, i {
 
 /* Responsive */
 @media (max-width: 1024px) {
-  .benefits-grid {
+  .cap-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
@@ -1292,7 +1266,9 @@ em, i {
     font-size: 12px;
     line-height: 16px;
     padding: var(--s-75) var(--s-100);
-    white-space: nowrap;
+    max-width: 100%;
+    text-align: center;
+    white-space: normal;
   }
 
   .film-dots {
@@ -1308,8 +1284,7 @@ em, i {
     line-height: 36px;
   }
 
-  .compare-grid,
-  .benefits-grid {
+  .cap-grid {
     grid-template-columns: 1fr;
   }
 
