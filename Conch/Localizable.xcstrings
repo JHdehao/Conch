@@ -10854,6 +10854,22 @@
         }
       }
     },
+    "尚未授权定位权限" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Location permission not granted yet"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "尚未授權定位權限"
+          }
+        }
+      }
+    },
     "尚未解压" : {
       "localizations" : {
         "en" : {
@@ -23456,6 +23472,22 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "請求太頻繁（429）"
+          }
+        }
+      }
+    },
+    "请求定位权限" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Request Location Permission"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "請求定位權限"
           }
         }
       }

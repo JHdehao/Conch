@@ -62,6 +62,10 @@ struct KeepAliveSettingsView: View {
                         Label("没有定位权限，去设置里允许", systemImage: "location.slash")
                             .foregroundStyle(.orange)
                     }
+                } else if recordLocations, keeper.authorization == .notDetermined {
+                    Button("请求定位权限") {
+                        keeper.requestAuthorizationIfNeeded()
+                    }
                 }
                 if recordLocations || !keeper.records.isEmpty {
                     NavigationLink { ConnectionRecordsView() } label: {
@@ -79,6 +83,13 @@ struct KeepAliveSettingsView: View {
         .conchGroupedBackground()
         .formStyle(.grouped)
         .navigationTitle("连接保活")
+        #if os(iOS)
+        .onAppear {
+            if backgroundEnabled || recordLocations {
+                keeper.requestAuthorizationIfNeeded()
+            }
+        }
+        #endif
     }
 
     #if os(iOS)
@@ -94,8 +105,13 @@ struct KeepAliveSettingsView: View {
                 }
             }
         case .notDetermined:
-            Label("等待定位授权…", systemImage: "location")
-                .foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 6) {
+                Label("尚未授权定位权限", systemImage: "location")
+                    .foregroundStyle(.secondary)
+                Button("请求定位权限") {
+                    keeper.requestAuthorizationIfNeeded()
+                }
+            }
         default:
             if keeper.isActive {
                 Label(keeper.endsAt.map { String(localized: "正在保持连接，\($0.formatted(date: .omitted, time: .shortened)) 结束") } ?? String(localized: "正在保持连接"),

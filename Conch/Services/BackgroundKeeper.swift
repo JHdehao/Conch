@@ -119,9 +119,15 @@ final class BackgroundKeeper: NSObject, @preconcurrency CLLocationManagerDelegat
         evaluate()
     }
 
+    /// Asks for When-In-Use location permission if it has not been requested yet.
+    func requestAuthorizationIfNeeded() {
+        guard authorization == .notDetermined else { return }
+        manager.requestWhenInUseAuthorization()
+    }
+
     /// Call after either setting changes; asks for location permission the first time.
     func settingsChanged() {
-        if isEnabled || recordsLocations, authorization == .notDetermined { manager.requestWhenInUseAuthorization() }
+        if isEnabled || recordsLocations { requestAuthorizationIfNeeded() }
         evaluate()
     }
 
@@ -133,6 +139,7 @@ final class BackgroundKeeper: NSObject, @preconcurrency CLLocationManagerDelegat
     func appDidBecomeActive() {
         backgroundSince = nil
         expired = false
+        if isEnabled || recordsLocations { requestAuthorizationIfNeeded() }
         evaluate()
     }
 
