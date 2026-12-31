@@ -211,6 +211,7 @@ final class AgentConversation: Identifiable {
     var isInterruptingForFollowUp = false
 
     @ObservationIgnored var runTask: Task<Void, Never>?
+    @ObservationIgnored var stopTask: Task<Void, Never>?
     /// Monotonic token so a cancelled/superseded run task never overwrites a newer task's state.
     @ObservationIgnored var runGeneration: UInt64 = 0
     @ObservationIgnored var pid: Int32?
@@ -550,6 +551,14 @@ final class AgentConversation: Identifiable {
         } else if let agySession {
             agySession.add(AgyAcpSession.Input(text: text), model: modelOverride, effort: effortOverride)
             writeInput(agySession.drainOutbox())
+        } else if kind == .freehand {
+            let payload: [String: String] = ["type": "steer", "text": text]
+            guard let data = try? JSONSerialization.data(withJSONObject: payload),
+                  let line = String(data: data, encoding: .utf8) else { return }
+            writeInput([line]) { [weak self] in
+                guard let self, isRunning else { return }
+                queuedFollowUps.append(QueuedFollowUp(text: text, attachments: []))
+            }
         } else if kind == .claude {
             unreadSteers.append(text)
             writeInput([AgentAttachmentPrompt.claudeMessage(text)]) { [weak self] in
@@ -816,7 +825,9 @@ final class AgentConversation: Identifiable {
         runTask?.cancel()
         // Joined another device's run: this only stops reading, the run goes on.
         guard let pid, attachedRunDir == nil else { return }
-        Task { _ = try? await connection.capture(AgentScripts.stop(pid: pid, runDir: runDir), timeout: 10) }
+        stopTask = Task { [weak self] in
+            _ = try? await self?.connection.capture(AgentScripts.stop(pid: pid, runDir: runDir), timeout: 12)
+        }
     }
 
     /// Follows a joined run. The session id and everything said so far arrive from its log,

@@ -4,7 +4,7 @@ struct FreehandDriver: AgentDriver {
     let kind: AgentKind = .freehand
 
     let capabilities = AgentCapabilities(
-        acceptsMidTurnInput: false,
+        acceptsMidTurnInput: true,
         supportsModelPicker: true,
         supportedModes: [.claudeAuto, .claudeBypass],
         defaultMode: .claudeAuto,
@@ -12,6 +12,10 @@ struct FreehandDriver: AgentDriver {
         usageFileIDs: ["freehand"],
         customModelFooter: "填该工具支持的模型名称。"
     )
+
+    func launchCommandLine(command: String) -> String {
+        #"\#(command) <"$d/in" >>"$d/out" 2>"$d/err" &"#
+    }
 
     func buildCommand(_ run: AgentScripts.Run) -> String {
         let isFirstTurn = run.sessionID == nil || run.sessionID?.isEmpty == true
@@ -31,7 +35,7 @@ struct FreehandDriver: AgentDriver {
         // 与电脑端 Freehand Web/桌面端共享同一进程、同一内存上下文与 KV Cache，零分叉且支持 SSE 实时同步；
         // 若目标机器不支持或启动失败，自动无缝回退到 `freehand -p --json`。
         let bridge = """
-        import base64, http.client, json, os, signal, subprocess, sys, urllib.parse, urllib.request
+        import base64, http.client, json, os, signal, subprocess, sys, threading, time, urllib.parse, urllib.request
 
         cfg = json.loads(base64.b64decode(sys.argv[2]).decode("utf-8"))
         cwd = os.path.expanduser(cfg.get("cwd") or "~")
@@ -41,6 +45,13 @@ struct FreehandDriver: AgentDriver {
         effort = cfg.get("effort") or ""
 
         def fallback_cli():
+            # 回退到一次性 CLI 时，断开 FIFO stdin 避免阻塞。
+            try:
+                devnull = os.open(os.devnull, os.O_RDONLY)
+                os.dup2(devnull, 0)
+                os.close(devnull)
+            except Exception:
+                pass
             cmd = ["freehand", "-p", prompt, "--json"]
             if sid: cmd += ["--resume", sid]
             if model: cmd += ["--model", model]
@@ -92,6 +103,17 @@ struct FreehandDriver: AgentDriver {
             with opener.open(req, timeout=30) as resp:
                 return json.loads(resp.read() or b"{}")
 
+        def api_get(path):
+            req = urllib.request.Request(
+                base + path,
+                method="GET",
+                headers={
+                    "Authorization": f"Bearer {token}",
+                },
+            )
+            with opener.open(req, timeout=10) as resp:
+                return json.loads(resp.read() or b"{}")
+
         # 2. 新建或复用同一 daemon 里的 session
         try:
             if not sid:
@@ -111,13 +133,63 @@ struct FreehandDriver: AgentDriver {
         sdir = os.path.expanduser(f"~/.freehand/sessions/{sid}")
         print(json.dumps({"type": "session", "id": sid, "path": sdir, "model": model}, ensure_ascii=False), flush=True)
 
-        # 收到 Conch 停止信号时，转发给 daemon 中断当前回合
+        state_lock = threading.Lock()
+        completed = False
+
+        def is_completed():
+            with state_lock:
+                return completed
+
+        def mark_completed():
+            global completed
+            with state_lock:
+                completed = True
+
+        # 收到 Conch 停止信号时，转发给 daemon 中断当前回合，并等待会话退出 busy 态再结束。
         def handle_term(signum, frame):
-            try: api_post(f"/api/sessions/{sid}/interrupt", {})
-            except Exception: pass
+            if is_completed():
+                sys.exit(0)
+            try:
+                api_post(f"/api/sessions/{sid}/interrupt", {})
+            except Exception:
+                pass
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                try:
+                    st = api_get(f"/api/sessions/{sid}")
+                    busy = bool(st.get("busy") or (st.get("state") or {}).get("busy"))
+                    if not busy:
+                        break
+                except Exception:
+                    break
+                time.sleep(0.15)
             sys.exit(0)
         signal.signal(signal.SIGTERM, handle_term)
         signal.signal(signal.SIGINT, handle_term)
+
+        def stdin_loop():
+            try:
+                for raw_line in sys.stdin:
+                    line = raw_line.strip()
+                    if not line or is_completed():
+                        continue
+                    try:
+                        msg = json.loads(line)
+                    except Exception:
+                        continue
+                    if not isinstance(msg, dict) or msg.get("type") != "steer":
+                        continue
+                    text = msg.get("text") or ""
+                    if not isinstance(text, str) or not text.strip():
+                        continue
+                    try:
+                        api_post(f"/api/sessions/{sid}/message", {"text": text, "mode": "steer"})
+                    except Exception as exc:
+                        sys.stderr.write(f"[conch-freehand-bridge] steer failed: {exc}\\n")
+                        sys.stderr.flush()
+            except Exception as exc:
+                sys.stderr.write(f"[conch-freehand-bridge] stdin_loop error: {exc}\\n")
+                sys.stderr.flush()
 
         # 3. 先建立 SSE 订阅流，再 POST /message，确保不错过首包事件
         conn = http.client.HTTPConnection(host, port, timeout=300)
@@ -130,15 +202,15 @@ struct FreehandDriver: AgentDriver {
             fallback_cli()
 
         sent_msg = False
+        stdin_started = False
         saw_activity = False
-        completed = False
         try:
             while True:
                 try:
                     raw = resp.readline()
                 except Exception as exc:
                     print(json.dumps({"type": "result", "status": "error", "error": f"读取事件流失败：{exc}"}, ensure_ascii=False), flush=True)
-                    completed = True
+                    mark_completed()
                     break
                 if not raw:
                     break
@@ -160,30 +232,38 @@ struct FreehandDriver: AgentDriver {
                             api_post(f"/api/sessions/{sid}/message", {"text": prompt, "mode": "steer"})
                         except Exception as exc:
                             print(json.dumps({"type": "result", "status": "error", "error": f"发送消息失败：{exc}"}, ensure_ascii=False), flush=True)
-                            completed = True
+                            mark_completed()
                             break
+                        if not stdin_started:
+                            stdin_started = True
+                            threading.Thread(target=stdin_loop, name="freehand-steer-stdin", daemon=True).start()
                     continue
                 if et in ("model_call", "text", "reasoning", "tool_start", "tool_end", "retry", "compaction_start", "compaction", "compaction_failed"):
                     saw_activity = True
                     print(json.dumps(ev, ensure_ascii=False), flush=True)
                 elif et == "turn_end":
+                    if bool((ev.get("state") or {}).get("busy")):
+                        continue
                     status = ev.get("status") or "replied"
                     err = ev.get("summary") or "" if status == "error" else ""
                     print(json.dumps({"type": "result", "status": status, "error": err}, ensure_ascii=False), flush=True)
-                    completed = True
+                    mark_completed()
                     break
                 elif et == "idle" and saw_activity:
+                    if bool((ev.get("state") or {}).get("busy")):
+                        continue
                     err = ev.get("problem") or ""
                     print(json.dumps({"type": "result", "status": "error" if err else "ok", "error": err}, ensure_ascii=False), flush=True)
-                    completed = True
+                    mark_completed()
                     break
         except Exception as exc:
             print(json.dumps({"type": "result", "status": "error", "error": str(exc)}, ensure_ascii=False), flush=True)
-            completed = True
+            mark_completed()
         finally:
             try: conn.close()
             except Exception: pass
-        if not completed:
+        if not is_completed():
+            mark_completed()
             print(json.dumps({"type": "result", "status": "error", "error": "Freehand 后台事件流意外断开"}, ensure_ascii=False), flush=True)
         """
         let bridgeB64 = Data(bridge.utf8).base64EncodedString()

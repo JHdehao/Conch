@@ -603,8 +603,10 @@ enum AgentScripts {
     /// Ends the agent (and what it started); the run's folder goes too, since nobody
     /// will attach to read the rest.
     static func stop(pid: Int32, runDir: String? = nil) -> String {
-        "pkill -TERM -P \(pid) 2>/dev/null; kill -TERM \(pid) 2>/dev/null; sleep 2; kill -KILL \(pid) 2>/dev/null; "
-            + (runDir.map { "sleep 1; rm -rf \(path($0)); " } ?? "") + "true"
+        "pkill -TERM -P \(pid) 2>/dev/null; kill -TERM \(pid) 2>/dev/null; "
+            + "w=0; while kill -0 \(pid) 2>/dev/null && [ $w -lt 20 ]; do sleep 0.15; w=$((w + 1)); done; "
+            + "kill -0 \(pid) 2>/dev/null && kill -KILL \(pid) 2>/dev/null; "
+            + (runDir.map { "rm -rf \(path($0)); " } ?? "") + "true"
     }
 
     /// Reads one `"key":"value…"` fragment pulled out by grep -o, undoing JSON escapes.

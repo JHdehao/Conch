@@ -336,6 +336,14 @@ extension AgentConversation {
             #endif
             if !queuedFollowUps.isEmpty {
                 if followUpInterrupt || (!stoppedByUser && failure == nil) {
+                    if followUpInterrupt, let pendingStop = stopTask {
+                        // 等待远端旧进程优雅退出并释放锁，避免新旧回合并发互杀。
+                        isRunning = true
+                        await pendingStop.value
+                        stopTask = nil
+                        guard runGeneration == generation else { return }
+                        isRunning = false
+                    }
                     let queued = queuedFollowUps
                     queuedFollowUps = []
                     let queuedActions = queued.map { PendingFollowUpActions.queued.removeValue(forKey: $0.id) ?? .message }
