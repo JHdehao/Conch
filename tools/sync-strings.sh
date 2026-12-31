@@ -2,7 +2,7 @@
 # Rebuilds for macOS and iOS, merges every localizable string from both into
 # Conch/Localizable.xcstrings, and lists the ones still missing a translation.
 set -e
-cd "${0:A:h}"
+cd "${0:A:h}/.."
 flags=(-project Conch.xcodeproj -scheme Conch -derivedDataPath build/dd -skipPackageUpdates -skipPackagePluginValidation -skipMacroValidation)
 # Both platforms must build: strings from a failed build would be stale or missing.
 for destination in 'platform=macOS,arch=arm64' 'generic/platform=iOS Simulator'; do
